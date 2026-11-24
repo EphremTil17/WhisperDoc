@@ -1,0 +1,7 @@
+# Commits that only reformat, hidden from git blame. Enable per clone with:
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# dart format on the Flutter client
+a8e2fe22b877463349c2deaf55492e964f7b4140
+# LF line endings everywhere
+7034ce35b33277fdc7fd0889c8768cbc65d16efc
