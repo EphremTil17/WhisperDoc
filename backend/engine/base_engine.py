@@ -102,3 +102,44 @@ class BaseEngine(abc.ABC):
         here; their process supervisor performs the actual model teardown.
         """
         ...
+
+    def open_stream(self) -> EngineStream | None:
+        """An incremental transcription of one utterance, or None.
+
+        Engines that can transcribe fixed parts of a recording while the rest
+        is still arriving return a fresh EngineStream; the caller then never
+        writes a WAV file. The default, None, keeps the batch path: the whole
+        utterance goes to transcribe() after end-of-stream.
+        """
+        return None
+
+
+class EngineStream(abc.ABC):
+    """One utterance transcribed while it is being recorded.
+
+    The caller passes the recording so far (16 kHz mono s16le PCM) each time.
+    Methods are SYNCHRONOUS like BaseEngine.transcribe; the caller runs them in
+    a worker thread, never two at once for the same stream. By default the
+    result equals what transcribe() would return for the finished recording:
+    a stream changes when text is produced, not the text. A stream that
+    decodes differently on purpose says so and why (WhisperStream: pause-cut,
+    prompt-chained windows, measured more accurate on long speech).
+    """
+
+    @abc.abstractmethod
+    def has_ready_work(self, pcm_bytes: int) -> bool:
+        """Cheap check, on the event loop: would commit() do anything for a
+        recording of this many bytes?"""
+        ...
+
+    @abc.abstractmethod
+    def commit(self, pcm: bytes) -> None:
+        """Transcribe every part of the recording that later audio can no
+        longer change."""
+        ...
+
+    @abc.abstractmethod
+    def finish(self, pcm: bytes) -> TranscriptionResult:
+        """Transcribe the rest of the complete recording and return the whole
+        utterance."""
+        ...

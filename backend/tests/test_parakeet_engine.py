@@ -229,3 +229,151 @@ def test_warmup_is_idempotent(mocked_transport):
 def test_base_url_validation_rejects_unsafe_or_ambiguous_values(url):
     with pytest.raises(ValueError, match="PARAKEET_BASE_URL"):
         ParakeetEngine(url)
+
+
+class _ToneSidecar:
+    """A deterministic stand-in for parakeet.cpp: every loud run of samples in
+    the uploaded WAV is one word, named by its amplitude, with real timestamps
+    relative to the upload. What it hears is exactly what it is sent."""
+
+    def __call__(self, url, files, data, headers, timeout):
+        with wave.open(io.BytesIO(files["file"][1]), "rb") as wav_file:
+            raw = wav_file.readframes(wav_file.getnframes())
+        samples = [
+            int.from_bytes(raw[i : i + 2], "little", signed=True)
+            for i in range(0, len(raw), 2)
+        ]
+        words, start = [], None
+        for index, value in enumerate([*samples, 0]):
+            if abs(value) > 1000 and start is None:
+                start = index
+            elif abs(value) <= 1000 and start is not None:
+                words.append(
+                    {
+                        "word": f"w{abs(samples[start])}",
+                        "start": start / 16000,
+                        "end": index / 16000,
+                    }
+                )
+                start = None
+        return _response({"text": " ".join(w["word"] for w in words), "words": words})
+
+
+def _spoken(seconds: float, seed: int) -> bytes:
+    import random
+
+    rng = random.Random(seed)
+    out = bytearray()
+    while len(out) < 32000 * seconds:
+        amplitude = rng.randint(1500, 9000)
+        out += amplitude.to_bytes(2, "little", signed=True) * rng.randint(3000, 12000)
+        out += b"\x00\x00" * rng.randint(1600, 12000)
+    return bytes(out[: int(32000 * seconds)])
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_stream_transcript_equals_batch_transcript(mocked_transport, tmp_path, seed):
+    """Committing windows during recording returns the identical transcript
+    and segments as transcribing the finished recording in one go."""
+    _, post = mocked_transport
+    engine = ParakeetEngine(
+        "http://parakeet:8080",
+        warmup_seconds=0.01,
+        startup_timeout_seconds=0.01,
+        max_audio_seconds=30,
+    )
+    post.side_effect = _ToneSidecar()
+    pcm = _spoken(95, seed)
+    audio = tmp_path / "dictation.wav"
+    with wave.open(str(audio), "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(16000)
+        wav_file.writeframes(pcm)
+
+    batch = engine.transcribe(str(audio))
+
+    stream = engine.open_stream()
+    sent_early = post.call_count
+    for end in range(6400, len(pcm), 6400):  # 200 ms frames, like the clients
+        if stream.has_ready_work(end):
+            stream.commit(pcm[:end])
+    sent_early = post.call_count - sent_early
+    streamed = stream.finish(pcm + b"\x01")  # a stray odd byte is dropped
+
+    assert sent_early >= 2, "windows must be decoded before end-of-stream"
+    assert streamed.text == batch.text and streamed.text
+    assert streamed.segments == batch.segments
+
+
+class _CollapsingSidecar(_ToneSidecar):
+    """The tone sidecar, except that any upload of 20 s or more comes back
+    empty: the long-window collapse seen on real parakeet.cpp (its 28-60 s
+    windows), while the halves of a 30 s window still transcribe."""
+
+    def __call__(self, url, files, data, headers, timeout):
+        with wave.open(io.BytesIO(files["file"][1]), "rb") as wav_file:
+            seconds = wav_file.getnframes() / wav_file.getframerate()
+        if seconds >= 20:
+            return _response({"text": "", "words": []})
+        return super().__call__(url, files, data, headers, timeout)
+
+
+def _tone_engine(post, sidecar) -> ParakeetEngine:
+    engine = ParakeetEngine(
+        "http://parakeet:8080",
+        warmup_seconds=0.01,
+        startup_timeout_seconds=0.01,
+        max_audio_seconds=30,
+    )
+    post.side_effect = sidecar
+    return engine
+
+
+@pytest.mark.parametrize(("seconds", "seed"), [(24, 0), (28, 1), (95, 2), (95, 3)])
+def test_collapsed_window_is_recovered_from_its_halves(
+    mocked_transport, tmp_path, seconds, seed
+):
+    """A long window that comes back empty is sent again as two halves, and
+    the transcript is the one an uncollapsed model gives, words never doubled
+    from the halves' overlap."""
+    _, post = mocked_transport
+    audio = tmp_path / "dictation.wav"
+    _write_pcm(audio, _spoken(seconds, seed))
+
+    expected = _tone_engine(post, _ToneSidecar()).transcribe(str(audio))
+    recovered = _tone_engine(post, _CollapsingSidecar()).transcribe(str(audio))
+
+    assert recovered.text == expected.text and recovered.text
+
+
+def test_quiet_window_is_not_resent(mocked_transport, tmp_path):
+    """A long window that is mostly a pause holds no speech to recover, so it
+    keeps its empty transcript without two more requests after release."""
+    _, post = mocked_transport
+    engine = _tone_engine(post, _ToneSidecar())
+    audio = tmp_path / "silence.wav"
+    _write_wav(audio, 20)
+
+    result = engine.transcribe(str(audio))
+
+    assert result.text == ""
+    assert post.call_count == 1 + 1  # warmup, the window
+
+
+def test_short_window_is_never_resent(mocked_transport, tmp_path):
+    _, post = mocked_transport
+    engine = _tone_engine(post, _ToneSidecar())
+    audio = tmp_path / "pause.wav"
+    _write_wav(audio, 10)
+
+    assert engine.transcribe(str(audio)).text == ""
+    assert post.call_count == 1 + 1  # warmup, the window
+
+
+def _write_pcm(path, pcm: bytes) -> None:
+    with wave.open(str(path), "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(16000)
+        wav_file.writeframes(pcm)

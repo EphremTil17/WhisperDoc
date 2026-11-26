@@ -2,8 +2,12 @@
   "schema_version": 1,
   "selected_variant": "f16",
   "runtime_image": {
-    "reference": "ghcr.io/mudler/parakeet.cpp-server:latest-cuda",
-    "digest": "sha256:dfbe0fa76a49386b5dd413392b74c89bc68fcac0a445dbb4efec083d7dc1acbf"
+    "reference": "ghcr.io/mudler/parakeet.cpp-server:v0.6.1-cuda",
+    "digest": "sha256:5bcd997f99cef0b0b2be794e6125f39324e537928bc847ec152510905f62b86a"
+  },
+  "cpu_runtime_image": {
+    "reference": "ghcr.io/mudler/parakeet.cpp-server:v0.6.1",
+    "digest": "sha256:aabf0487be1db4df62fe80ec2f98d8fb0761a5bf23e85db3b222f57776ba1b4b"
   },
   "models": {
     "f16": {

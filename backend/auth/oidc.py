@@ -118,31 +118,61 @@ _oidc_config_cache: TTLCache = TTLCache(maxsize=1, ttl=OIDC_CONFIG_CACHE_SECONDS
 _jwks_cache: TTLCache = TTLCache(maxsize=10, ttl=OIDC_JWKS_CACHE_SECONDS)
 _cache_lock = threading.RLock()
 _JWKS_REFETCH_COOLDOWN_SECONDS = 60
-_last_jwks_refetch = 0.0
+# -inf means "never": time.monotonic() counts from boot, so 0.0 would block
+# the first refetch on a host that booted less than a cooldown ago.
+_last_jwks_refetch = float("-inf")
+# After a failed IdP fetch, fail fast for a while instead of retrying per token:
+# every JWT-shaped token (any client can send one) would otherwise hold the
+# cache lock for a 10 s timeout and pile up worker threads during an outage.
+_FETCH_FAILURE_BACKOFF_SECONDS = 30
+_last_fetch_failure = float("-inf")
+_IDP_TIMEOUT_SECONDS = 10
+
+
+def _idp_get(url: str) -> Any:
+    """GET from the IdP. Redirects are refused: they would bypass the
+    same-origin check that jwks_uri passed."""
+    response = requests.get(url, timeout=_IDP_TIMEOUT_SECONDS, allow_redirects=False)
+    response.raise_for_status()
+    if response.is_redirect:
+        raise ValueError(f"IdP redirected {url}; redirects are not followed")
+    return response.json()
+
+
+def _cached_fetch(cache: TTLCache, key: str, download) -> Optional[Dict[str, Any]]:
+    """Serve ``key`` from ``cache``, else download it, backing off after failures."""
+    global _last_fetch_failure
+    if key in cache:
+        return cache[key]
+    if time.monotonic() - _last_fetch_failure < _FETCH_FAILURE_BACKOFF_SECONDS:
+        return None
+    value = download()
+    if value is None:
+        _last_fetch_failure = time.monotonic()
+        return None
+    cache[key] = value
+    return value
 
 
 def _fetch_oidc_configuration() -> Optional[Dict[str, Any]]:
-    """
-    Fetches OIDC provider configuration from .well-known/openid-configuration.
-    Uses module-level cache to avoid repeated network calls.
-    Returns None if OIDC is not configured or fetch fails.
-    """
+    """Cached OIDC discovery document; None if OIDC is off or the fetch failed."""
     if not OIDC_ISSUER_URL:
         return None
+    return _cached_fetch(_oidc_config_cache, "config", _download_oidc_configuration)
 
-    if "config" in _oidc_config_cache:
-        return _oidc_config_cache["config"]
 
+def _download_oidc_configuration() -> Optional[Dict[str, Any]]:
+    """Fetch and validate .well-known/openid-configuration (no caching)."""
     try:
         # Normalize issuer URL (remove trailing slash)
         issuer = OIDC_ISSUER_URL.rstrip("/")
         discovery_url = f"{issuer}/.well-known/openid-configuration"
 
         log.info(f"Fetching OIDC configuration from {discovery_url}")
-        response = requests.get(discovery_url, timeout=10)
-        response.raise_for_status()
-
-        config = response.json()
+        config = _idp_get(discovery_url)
+        if not isinstance(config, dict):
+            log.warning("OIDC discovery document is not a JSON object")
+            return None
         discovered_issuer = config.get("issuer")
         if not isinstance(discovered_issuer, str) or not discovered_issuer.strip():
             log.warning("OIDC discovery document missing valid issuer")
@@ -161,7 +191,6 @@ def _fetch_oidc_configuration() -> Optional[Dict[str, Any]]:
         ):
             return None
 
-        _oidc_config_cache["config"] = config
         log.success(f"OIDC configuration loaded. Issuer: {config.get('issuer')}")
         return config
     except Exception as e:
@@ -170,29 +199,24 @@ def _fetch_oidc_configuration() -> Optional[Dict[str, Any]]:
 
 
 def _fetch_jwks() -> Optional[Dict[str, Any]]:
-    """
-    Fetches JWKS (JSON Web Key Set) from the OIDC provider.
-    Uses TTL cache to minimize network requests.
-    Returns None if OIDC is not configured or fetch fails.
-    """
-    if "jwks" in _jwks_cache:
-        return _jwks_cache["jwks"]
+    """Cached JWKS; None if OIDC is off or the fetch failed."""
+    return _cached_fetch(_jwks_cache, "jwks", _download_jwks)
 
+
+def _download_jwks() -> Optional[Dict[str, Any]]:
+    """Fetch the JWKS named by the (validated, same-origin) discovery document."""
     config = fetch_oidc_configuration()
     if not config:
         return None
 
-    # Validated (present, same-origin) before the config was cached.
     jwks_uri = config["jwks_uri"]
-
     try:
         log.debug(f"Fetching JWKS from {jwks_uri}")
-        response = requests.get(jwks_uri, timeout=10)
-        response.raise_for_status()
-
-        jwks = response.json()
-        _jwks_cache["jwks"] = jwks
-        log.success(f"JWKS loaded and cached ({len(jwks.get('keys', []))} keys)")
+        jwks = _idp_get(jwks_uri)
+        if not isinstance(jwks, dict) or not isinstance(jwks.get("keys"), list):
+            log.error("JWKS is not an object with a 'keys' list")
+            return None
+        log.success(f"JWKS loaded and cached ({len(jwks['keys'])} keys)")
         return jwks
     except Exception as e:
         log.error(f"Failed to fetch JWKS: {e}")
@@ -212,19 +236,35 @@ def fetch_jwks() -> Optional[Dict[str, Any]]:
 
 
 def _refetch_jwks_for_unknown_kid() -> Optional[Dict[str, Any]]:
-    """Bypass the JWKS cache once so rotated signing keys are picked up.
+    """Download the JWKS again once so rotated signing keys are picked up.
 
     Rate-limited: an unknown ``kid`` is attacker-controlled, so without a
-    cooldown every forged token would trigger a request to the IdP.
+    cooldown every forged token would trigger a request to the IdP. The
+    cached keys are replaced only by a successful download, so a forged
+    ``kid`` during an IdP outage can't throw away keys that still work.
     """
-    global _last_jwks_refetch
+    global _last_jwks_refetch, _last_fetch_failure
     with _cache_lock:
         now = time.monotonic()
         if now - _last_jwks_refetch < _JWKS_REFETCH_COOLDOWN_SECONDS:
             return None
         _last_jwks_refetch = now
-        _jwks_cache.pop("jwks", None)
-        return _fetch_jwks()
+        jwks = _download_jwks()
+        if jwks is None:
+            _last_fetch_failure = time.monotonic()
+            return None
+        _jwks_cache["jwks"] = jwks
+        return jwks
+
+
+def idp_unavailable() -> bool:
+    """True while the IdP is failing (inside the backoff after a failed fetch).
+
+    A token rejected then may be valid, so callers don't count it against the
+    client: the IdP's outage is not the client's guess.
+    """
+    with _cache_lock:
+        return time.monotonic() - _last_fetch_failure < _FETCH_FAILURE_BACKOFF_SECONDS
 
 
 def _find_signing_key(jwks: Dict[str, Any], kid: str) -> Optional[Dict[str, Any]]:

@@ -87,7 +87,8 @@ jobs:
         working-directory: backend
         run: docker build -f Dockerfile.whisper --build-arg VERSION="$VERSION" -t whisperdoc-backend:ci-whisper .
 
-      # The parakeet sidecar needs a GPU, so its API image is only built.
+      # Only built: running Parakeet end to end would download its model
+      # (0.9-1.4 GB) on every run.
       - name: Build Parakeet API image
         working-directory: backend
         run: docker build -f Dockerfile.parakeet --build-arg VERSION="$VERSION" -t whisperdoc-backend:ci-parakeet .
@@ -137,7 +138,7 @@ jobs:
             --security-opt no-new-privileges:true \
             -p 127.0.0.1:9989:9989 \
             -v "$PWD/model-cache:/app/model-cache" \
-            -e ASR_ENGINE=whisper -e MODEL_NAME=tiny.en \
+            -e ASR_ENGINE=whisper -e MODEL_NAME=tiny.en -e ENABLE_FILE_UPLOADS=true \
             -e MODEL_DEVICE=cpu -e MODEL_COMPUTE_TYPE=int8 \
             -e WHISPER_DOC_API_KEY -e WHISPER_DOC_VERSION="$VERSION" \
             whisperdoc-backend:ci-whisper

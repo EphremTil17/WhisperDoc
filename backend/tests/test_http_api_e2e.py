@@ -177,6 +177,66 @@ def test_shutdown_unloads_the_engine(monkeypatch, engine):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("headers", [AUTH, {}, {"Authorization": "Bearer wrong"}])
+def test_uploads_are_off_by_default_and_answer_404_before_auth(
+    monkeypatch, client, ffmpeg, headers
+):
+    """Without ENABLE_FILE_UPLOADS the endpoint is simply absent: no key is
+    checked, so a guesser learns nothing and earns no ban either."""
+    monkeypatch.setattr(api_server, "FILE_UPLOADS_ENABLED", False)
+
+    response = client.post("/transcribe", files=upload(), headers=headers)
+
+    assert response.status_code == 404
+    assert ffmpeg.calls == []
+    assert api_server.manager is not None
+    assert api_server.manager.governance.failure_tracker == {}
+
+
+@pytest.mark.parametrize(
+    ("setting", "enabled"),
+    [
+        (None, False),
+        ("", False),
+        ("false", False),
+        ("1", False),
+        ("yes", False),
+        ("true", True),
+        (" TRUE ", True),
+    ],
+)
+def test_only_an_explicit_true_turns_uploads_on(setting, enabled):
+    assert api_server.uploads_enabled(setting) is enabled
+
+
+def test_a_jwt_rejected_during_an_idp_outage_is_not_a_violation(monkeypatch, client):
+    """The outage is not the client's guess: with escalating bans, counting
+    it would lock a shared address out for up to a day."""
+    # authenticate() calls the name auth imported, so that is what to patch.
+    monkeypatch.setattr("auth.validate_oidc_token", lambda token: None)
+    monkeypatch.setattr("auth.idp_unavailable", lambda: True)
+
+    response = client.post(
+        "/transcribe", files=upload(), headers={"Authorization": "Bearer a.b.c"}
+    )
+
+    assert response.status_code == 401
+    assert api_server.manager is not None
+    assert api_server.manager.governance.failure_tracker == {}
+
+
+def test_a_wrong_key_during_an_idp_outage_still_counts(monkeypatch, client):
+    monkeypatch.setattr("auth.idp_unavailable", lambda: True)
+
+    response = client.post(
+        "/transcribe", files=upload(), headers={"Authorization": "Bearer guess"}
+    )
+
+    assert response.status_code == 401
+    assert api_server.manager is not None
+    assert api_server.manager.governance.failure_tracker != {}
+
+
 @pytest.mark.parametrize(
     "header",
     [f"Bearer {API_KEY}", f"bearer {API_KEY}", f"BEARER {API_KEY}", API_KEY],
@@ -397,9 +457,9 @@ def test_engine_failure_is_masked_with_a_reference(client, engine, ffmpeg):
 
 
 def test_http_and_websocket_share_the_sanitization_switch(client, engine, monkeypatch):
-    from protocol import websocket_handler
+    from protocol import utterance
 
-    monkeypatch.setattr(websocket_handler, "SANITIZE_TRANSCRIPTS", False)
+    monkeypatch.setattr(utterance, "SANITIZE_TRANSCRIPTS", False)
     engine.script.append(["raw \x1b[31mred"])
     response = client.post("/transcribe", files=upload(), headers=AUTH)
     assert response.json()["text"] == "raw \x1b[31mred"

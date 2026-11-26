@@ -1,11 +1,12 @@
 # Benchmarks
 
-Measurements behind WhisperDoc's defaults. Each page says how it was measured and how to run it again. A pull request that changes a default (an engine, a model, a style's prompt, the routing) should come with a run of the matching benchmark.
+Measurements behind WhisperDoc's defaults. Each page says how it was measured, and how to run it again where the harness is in the repository (the local engines' harness is kept outside it; ask for it). A pull request that changes a default (an engine, a model, a style's prompt, the routing) should come with a run of the matching benchmark.
 
 | Page | What it decides |
 |---|---|
 | [Speech engines](#speech-engines) (below) | Whisper or Parakeet on your own server |
 | [Parakeet on a desktop GPU](../../backend/engine/PARAKEET_BENCHMARK.md) | parakeet.cpp end to end on an RTX 3060 Ti, VRAM, long audio |
+| [Local speech engines](local_engines.md) | The self-hosted model (Parakeet v2 against v3, 1.1B, Nemotron, Whisper configs), long-dictation chunking and streaming, image sizes |
 | [OpenRouter speech models](#openrouter-speech-models) (below) | The default OpenRouter speech model |
 | [Rewrite models](rewrite_models.md) | The model and host routing for output styles on OpenRouter |
 | [Tech style prompt](technical_prompt.md) | The Tech style's prompt (v3.2 against v3.3) |

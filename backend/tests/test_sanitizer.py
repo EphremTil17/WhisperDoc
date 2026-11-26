@@ -28,6 +28,13 @@ def test_printable_unicode_is_preserved(text):
         ("c1\x9b31m csi", "c131m csi"),
         ("esc\x1b(0 charset", "esc(0 charset"),
         ("  padded  ", "padded"),
+        ("access \u202eexe.txt", "access exe.txt"),
+        ("left\u2066isolated\u2069 \u200fmark", "leftisolated mark"),
+        ("one\u2028two\u2029three", "one two three"),
+        ("\u061cmarked", "marked"),
+        ("hi\U000e0069\U000e0067there", "hithere"),
+        ("\u0915\u094d\u200d\u0937 joiner", "\u0915\u094d\u200d\u0937 joiner"),
+        ("\ufeffbom", "bom"),
     ],
 )
 def test_escape_sequences_and_controls_are_removed(text, expected):

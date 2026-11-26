@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import stat
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -90,3 +92,25 @@ def test_provision_rejects_unknown_variant(tmp_path):
             destination=tmp_path / "models",
             variant="q4_k",
         )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_provisioned_model_is_readable_by_a_capability_free_sidecar(tmp_path):
+    """The sidecar's root has every capability dropped, so it cannot read a
+    0600 file it does not own: new and earlier 0600 models both end up 0644."""
+    payload = b"verified-gguf-payload"
+    manifest = _manifest(tmp_path / "manifest.json", payload)
+    fresh, existing = tmp_path / "fresh", tmp_path / "existing"
+    existing.mkdir()
+    (existing / "model.gguf").write_bytes(payload)
+    (existing / "model.gguf").chmod(0o600)
+
+    with patch(
+        "tools.provision_parakeet.urllib.request.urlopen",
+        return_value=io.BytesIO(payload),
+    ):
+        downloaded = provision(manifest_path=manifest, destination=fresh)
+    reused = provision(manifest_path=manifest, destination=existing)
+
+    assert stat.S_IMODE(downloaded.stat().st_mode) == 0o644
+    assert stat.S_IMODE(reused.stat().st_mode) == 0o644

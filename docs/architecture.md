@@ -29,15 +29,15 @@
 
 ### Active defense
 
-- **Bans and flood control**: repeated failures or connection floods get a `1008 (Policy Violation)` close and a timed IP ban. Every error carries a structured `error_code` (`AUTH_FAILED`, `VERSION_OUTDATED`, `IP_BANNED`, …) that clients route on, never message text.
+- **Bans and flood control**: repeated failures or connection floods get a `1008 (Policy Violation)` close and a timed IP ban. An IPv6 client is banned by its whole /64, and a ban that follows another within a day lasts twice as long, up to `BAN_MAX_SECONDS` (24 h). A token rejected while the identity provider is unreachable does not count. Every error carries a structured `error_code` (`AUTH_FAILED`, `VERSION_OUTDATED`, `IP_BANNED`, …) that clients route on, never message text.
 - **Trusted proxy hops only**: `X-Forwarded-For` is honoured only from Docker bridge networks, so clients can't spoof their address to dodge or redirect a ban.
-- **Upload guard**: `POST /transcribe` authenticates and size-checks on headers alone (401 / 411 / 413) before reading any body; ffmpeg runs under a wall-clock timeout and a duration cap.
+- **Uploads off by default**: `POST /transcribe` answers 404 before any key check unless `ENABLE_FILE_UPLOADS=true`. Turned on, it shares the WebSocket's bans and authenticates and size-checks on headers alone (401 / 411 / 413) before reading any body; ffmpeg reads only local files, under a wall-clock timeout and a duration cap.
 - **Version gate**: clients older than `MIN_CLIENT_VERSION` are refused with `VERSION_OUTDATED`; older than `SEC_CLIENT_VERSION`, they are advised to update.
 
 ### The container
 
-- **Read-only root filesystem**, `/tmp` as the only writable path, `no-new-privileges`, all capabilities dropped for Parakeet, and the port bound to `127.0.0.1`.
-- **Lean image**: no PyTorch (faster-whisper runs on CTranslate2), static ffmpeg, pruned layers; the Whisper image is about 4.3 GB.
+- **Read-only root filesystem**, `/tmp` as the only writable path, `no-new-privileges`, and the port bound to `127.0.0.1`. Both API images run as an unprivileged user (UID 10001); the Whisper image's entrypoint hands it the model cache, then drops every capability. The Parakeet sidecar runs with all capabilities dropped.
+- **Lean images**: no PyTorch (faster-whisper runs on CTranslate2) and no cuDNN, and an audio-only static ffmpeg; the Whisper API image is about 2.6 GB and the Parakeet API image about 250 MB.
 - **VRAM on demand**: the model unloads after a period of inactivity, and `malloc_trim` returns the memory to the system.
 
 ### Privacy

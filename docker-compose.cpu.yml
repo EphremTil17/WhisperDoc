@@ -3,8 +3,10 @@
 # `./setup.sh --cpu` selects it by writing this to .env, so plain
 # `docker compose ...` commands keep using it:
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.cpu.yml
-# Parakeet stays CUDA-only; on the CPU, run ASR_ENGINE=whisper with
-# MODEL_DEVICE=cpu and MODEL_COMPUTE_TYPE=int8.
+# Whisper on the CPU needs MODEL_DEVICE=cpu and MODEL_COMPUTE_TYPE=int8;
+# Parakeet needs parakeet.cpp's CPU image (cpu_runtime_image in
+# backend/engine/parakeet_manifest.json) with PARAKEET_ACCELERATOR=CPU.
+# ./setup.sh --cpu writes all of these.
 services:
   backend:
     deploy:
@@ -13,6 +15,12 @@ services:
           devices: !reset []
 
   whisper-test:
+    deploy:
+      resources:
+        reservations:
+          devices: !reset []
+
+  parakeet:
     deploy:
       resources:
         reservations:

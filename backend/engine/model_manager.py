@@ -5,7 +5,7 @@ import os
 import platform
 import threading
 import time
-from typing import Any, cast
+from typing import Any, Callable, cast
 
 from logging_config import log
 
@@ -13,18 +13,34 @@ from logging_config import log
 MODEL_TIMEOUT_SECONDS = int(os.getenv("MODEL_TIMEOUT_SECONDS", "1800"))
 _MONITOR_INTERVAL_SECONDS = 60
 WhisperModel: Any | None = None
+_supported_compute_types: Callable[[str], set[str]] | None = None
 
 
 def _load_whisper_model_class() -> type[Any]:
     """Import faster-whisper lazily to scope dependency errors to actual usage."""
-    global WhisperModel
+    global WhisperModel, _supported_compute_types
 
     if WhisperModel is not None:
         return cast(type[Any], WhisperModel)
 
     module = importlib.import_module("faster_whisper")
     WhisperModel = getattr(module, "WhisperModel")
+    _supported_compute_types = importlib.import_module(
+        "ctranslate2"
+    ).get_supported_compute_types
     return cast(type[Any], WhisperModel)
+
+
+def _runnable_compute_type(device: str, requested: str) -> str:
+    """requested, or "auto" (CTranslate2's fastest type for this device) when
+    the device cannot run it: CTranslate2 refuses an unsupported type with a
+    ValueError instead of falling back, as with the GPU default int8_float16
+    on a CPU or a GPU below the supported floor (Turing)."""
+    if _supported_compute_types is None or requested in ("auto", "default"):
+        return requested
+    if requested in _supported_compute_types(device):
+        return requested
+    return "auto"
 
 
 class ModelManager:
@@ -56,12 +72,18 @@ class ModelManager:
             try:
                 start = time.time()
                 whisper_model_class = _load_whisper_model_class()
+                compute_type = _runnable_compute_type(self.device, self.compute_type)
+                if compute_type != self.compute_type:
+                    log.warning(
+                        f"This {self.device} device cannot run {self.compute_type}; "
+                        "using the fastest compute type it supports"
+                    )
                 try:
                     # Prefer cache-only load to skip the HuggingFace revision check
                     self.model = whisper_model_class(
                         self.model_name,
                         device=self.device,
-                        compute_type=self.compute_type,
+                        compute_type=compute_type,
                         download_root="/app/model-cache",
                         local_files_only=True,
                     )
@@ -70,10 +92,15 @@ class ModelManager:
                     self.model = whisper_model_class(
                         self.model_name,
                         device=self.device,
-                        compute_type=self.compute_type,
+                        compute_type=compute_type,
                         download_root="/app/model-cache",
                     )
-                log.success(f"Model loaded in {time.time() - start:.2f}s")
+                # The type CTranslate2 settled on, which "auto" leaves open.
+                ct2_model = getattr(self.model, "model", None)
+                loaded_type = getattr(ct2_model, "compute_type", compute_type)
+                log.success(
+                    f"Model loaded in {time.time() - start:.2f}s (compute type {loaded_type})"
+                )
             except Exception as e:
                 log.error(f"Failed to load model: {e}")
                 raise
@@ -104,15 +131,18 @@ class ModelManager:
         log.success("Model unloaded. Memory reclamation complete.")
 
     def get_model(self) -> Any:
-        """Return the resident model, loading it on demand.
+        """Return the resident model, loading it on demand. Never None.
 
-        load_model() either sets self.model or raises, so the result is
-        never None.
+        The idle monitor can unload between a load and the read of
+        self.model, so the model is read into a local and the load retried
+        rather than returning a None it would hand to transcribe().
         """
         self.last_used = time.time()
-        if not self.model:
-            self.load_model()
-        return self.model
+        model = self.model
+        while model is None:
+            self.load_model()  # sets self.model or raises
+            model = self.model
+        return model
 
     def _monitor_usage(self) -> None:
         while True:

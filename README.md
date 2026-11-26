@@ -15,8 +15,22 @@ https://github.com/user-attachments/assets/906170ee-6d2a-4bf5-a881-926f03e0862a
 - **Models picked on evidence.** The OpenRouter list is live, with each model's current latency and its word error rate. New models appear and retired ones are flagged, without an app update.
 - **Output styles.** Clean, Pro, Casual, Tech (exact function names, file paths and commands for coding agents) or your own. A rewrite takes about 0.26 s on Groq. On OpenRouter you choose the rewrite model.
 - **Private by design.** The server never logs what you said. Incognito keeps nothing, zero data retention on OpenRouter is on by default, keys stay in Windows Credential Manager, and history is encrypted.
-- **A hardened server.** It runs in a read-only container, with OIDC sign-in with PKCE, a handshake before any audio is accepted, and automatic bans.
-- **Yours to shape.** Every server setting lives in one `.env`, the engine layer is pluggable, and you can write your own styles. [Open benchmarks](docs/benchmarks/README.md) back every default.
+- **A hardened server.** It runs non-root in a read-only container, with OIDC sign-in with PKCE, a handshake before any audio is accepted, and automatic bans that double with each repeat offence and cover a whole IPv6 /64.
+- **Yours to shape.** Every server setting lives in one `.env`, the engine layer is pluggable, and you can write your own styles. [Published benchmarks](docs/benchmarks/README.md) back every default.
+
+## Server optimizations
+
+Measured on public English test sets through the backend's own code ([report](docs/benchmarks/local_engines.md)). None of them costs measurable accuracy.
+
+- **Parakeet TDT 0.6B v2 stays the model:** best mean word error rate tested (6.48%). Parakeet v3, TDT 1.1B, Phonon and Nemotron 3.5 ASR all score worse in English.
+- **Long dictations are transcribed while you speak:** release-to-text for 95 s falls from 0.80 s to 0.25 s, with identical text.
+- **Collapsed windows are re-sent in halves:** Parakeet's rare long-window dropouts are recovered (3-minute test dictations: 5.15% → 2.08% errors).
+- **Whisper cuts at pauses and carries context forward:** fewer errors than one whole-file pass on real long speech (TED talks 3.50% → 2.79%), and text about 0.3–0.6 s after release instead of 1–17 s.
+- **Whisper runs in `int8_float16`:** float16's accuracy within noise, with 1.1 GB less GPU memory and ~7% more speed.
+- **parakeet.cpp v0.6.1:** ~15% faster per request.
+- **Leaner, non-root images:** Parakeet API 634 MB → 246 MB, Whisper API 5.23 GB → 2.57 GB.
+- **Parakeet on the CPU:** no GPU needed. About half the LibriSpeech error rate published for Windows voice typing's cloud engine, 3x faster than Whisper turbo on a CPU (1.7 s per 28 s of speech on an i7-14700K, 4.2 s on a 4-core laptop), in 1.2 GB.
+- **Optional, more accurate Parakeet:** `PARAKEET_MAX_AUDIO_SECONDS=300` decodes each dictation whole on a GPU, for 5–6% fewer errors on real long speech at the cost of the wait after release ([setup](docs/setup.md#configuration)).
 
 ## Quick start
 
@@ -30,7 +44,7 @@ cd WhisperDoc
 ./setup.sh
 ```
 
-It picks GPU or CPU, generates an API key, builds and starts the server, and waits until it is healthy. Other systems, manual steps and configuration are in the [Setup guide](docs/setup.md).
+It picks GPU or CPU, generates an API key, builds and starts the server, and waits until it is healthy. A GPU must be an NVIDIA RTX 20 series or newer (compute capability 7.5+) on driver 580 or newer; anything older runs on the CPU, where Parakeet stays about as accurate as on a GPU. Other systems, manual steps and configuration are in the [Setup guide](docs/setup.md).
 
 ## Clients
 
@@ -51,6 +65,7 @@ A lightweight Windows client for your own server, for fallback and debugging. �
 | [Benchmarks](docs/benchmarks/README.md) | Speech engines, OpenRouter speech and rewrite models, style prompts, and how to rerun them |
 | [Development](docs/development.md) | Local development, tests, pre-commit hooks, CI/CD, releases, contributing |
 | [Backend](backend/README.md) | API endpoints, code layout, engines |
+| [Backend protocol](docs/protocol.md) | The WebSocket and HTTP contract the clients speak, errors and limits |
 | [Release notes](docs/release_notes/) and [changelog](docs/CHANGELOG.md) | What changed in each version |
 | [Roadmap](docs/roadmap.md) | What's planned further out |
 

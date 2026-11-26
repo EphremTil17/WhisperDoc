@@ -46,6 +46,8 @@ def test_http_transcribe_dummy():
     # Test with no data - should return 422 Unprocessable Entity
     # Auth must pass first, then FastAPI body validation catches the missing file.
     response = requests.post(f"{API_URL}/transcribe", headers=get_headers(), timeout=5)
+    if response.status_code == 404:
+        pytest.skip("POST /transcribe is off on this server (ENABLE_FILE_UPLOADS)")
     assert response.status_code == 422
 
 
@@ -66,6 +68,8 @@ def test_http_transcription_real():
             f"{API_URL}/transcribe", files=files, headers=get_headers(), timeout=30
         )
 
+    if response.status_code == 404:
+        pytest.skip("POST /transcribe is off on this server (ENABLE_FILE_UPLOADS)")
     assert response.status_code == 200
     data = response.json()
     assert "text" in data

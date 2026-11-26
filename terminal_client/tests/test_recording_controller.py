@@ -291,10 +291,22 @@ class TestServerMessageHandling:
         )
         assert log_messages == [line]
 
-    def test_status_event_is_logged(self, log_messages):
+    @pytest.mark.parametrize(
+        "msg",
+        [
+            {"event": "pong", "text": "rm -rf ~"},
+            {"event": "error", "error_code": "NO_AUDIO", "text": "echo pwned"},
+            {"text": "no event at all"},
+            {"event": "transcription", "text": ["not", "a", "string"]},
+        ],
+    )
+    def test_only_a_transcription_string_is_pasted(self, msg):
+        """A frame that merely carries a "text" field is never typed into the
+        focused window."""
         ctrl = _make_controller()
-        ctrl._handle_server_message({"event": "status", "message": "Model loaded"})
-        assert log_messages == ["Server Status: Model loaded"]
+        with patch.object(ctrl, "_paste_text") as mock_paste:
+            ctrl._handle_server_message(msg)
+        mock_paste.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

@@ -17,7 +17,18 @@ class Sanitizer:
     # C0 controls (except \t \n \r), DEL, and C1 controls. ESC (\x1b) and the
     # 8-bit CSI introducer (\x9b) are covered, so any escape sequence the ANSI
     # pattern below misses is still rendered inert.
-    CONTROL_CHAR_REGEX = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+    # Also invisible Unicode format characters no speech model emits honestly:
+    # bidi marks, embeddings, overrides and isolates (U+061C, U+200E-F,
+    # U+202A-E, U+2066-9: "Trojan Source" reordering of pasted text), the BOM
+    # / zero-width no-break space (U+FEFF) and tag characters (U+E0000-7F,
+    # invisible ASCII that can smuggle instructions into an LLM rewrite).
+    # ZWJ and ZWNJ (U+200C-D) stay: real scripts and emoji need them.
+    CONTROL_CHAR_REGEX = re.compile(
+        "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff\U000e0000-\U000e007f]"
+    )
+    # The line and paragraph separators (U+2028-9), which some editors and
+    # shells treat as newlines, become spaces so the words around them stay apart.
+    SEPARATOR_REGEX = re.compile("[\u2028\u2029]")
 
     # Comprehensive ANSI stripper covering CSI and OSC
     ANSI_ESCAPE_REGEX = re.compile(r"\x1b\[[0-9;]*[mGKH]|\x1b]0;[^\x07]*\x07")
@@ -30,9 +41,10 @@ class Sanitizer:
         if not text:
             return ""
 
-        # 1. Strip ANSI escape sequences, 2. remove remaining control
-        # characters, 3. trim.
+        # 1. Strip ANSI escape sequences, 2. turn separators into spaces,
+        # 3. remove remaining control characters, 4. trim.
         cleaned = cls.ANSI_ESCAPE_REGEX.sub("", text)
+        cleaned = cls.SEPARATOR_REGEX.sub(" ", cleaned)
         cleaned = cls.CONTROL_CHAR_REGEX.sub("", cleaned).strip()
 
         if cleaned != text:

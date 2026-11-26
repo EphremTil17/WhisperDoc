@@ -134,3 +134,24 @@ async def test_failed_transcription_consumes_audio_buffer():
     assert original_buffer == bytearray()
     call_args = mock_ws.send_json.call_args[0][0]
     assert call_args["error_code"] == "TRANSCRIPTION_FAILED"
+
+
+@pytest.mark.parametrize(
+    ("supported", "loaded_with"),
+    [
+        (
+            {"float32", "int8", "int8_float32", "float16", "int8_float16"},
+            "int8_float16",
+        ),
+        ({"float32", "int8", "int8_float32"}, "auto"),  # no float16, like a CPU
+    ],
+)
+def test_gpu_without_the_requested_compute_type_falls_back_to_auto(
+    mock_whisper, supported, loaded_with
+):
+    """A GPU that cannot run the configured type still loads the model,
+    where CTranslate2 would refuse it with a ValueError."""
+    with patch("engine.model_manager._supported_compute_types", lambda _: supported):
+        ModelManager("test_model", "cuda", "int8_float16")
+
+    assert mock_whisper.call_args.kwargs["compute_type"] == loaded_with

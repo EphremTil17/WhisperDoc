@@ -12,6 +12,7 @@ import auth
 
 # Import app after setting env
 from api_server import app
+from security.governance import SecurityGovernance
 
 
 @pytest.fixture(autouse=True)
@@ -40,7 +41,9 @@ def test_startup_fails_without_key():
 
 def test_http_auth_valid():
     """Verify HTTP endpoints accept valid Bearer token."""
-    with patch("api_server.manager", MagicMock()):
+    # The upload guard consults the manager's (real) per-IP governance.
+    manager = MagicMock(governance=SecurityGovernance())
+    with patch("api_server.manager", manager):
         response = client.post(
             "/transcribe",
             headers={"Authorization": "Bearer test_secret_key"},

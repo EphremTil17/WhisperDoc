@@ -20,13 +20,13 @@ More in the [Flutter client guide](../flutter_client/README.md). A terminal clie
 
 - **Docker Engine with the Compose plugin, 2.24 or newer**, and a user that can run `docker` (in the `docker` group).
 - `curl`.
-- **For a GPU (recommended)**: an NVIDIA GPU with more than 4 GB of VRAM, its driver (`nvidia-smi` works), and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) configured for Docker:
+- **For a GPU (recommended)**: an **NVIDIA RTX 20 series or newer GPU** (Turing, compute capability 7.5+) with 3 GB of VRAM or more, **NVIDIA driver 580 or newer** (`nvidia-smi` works), and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) configured for Docker:
   ```bash
   sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker
   ```
 - Python 3 only for the Parakeet engine (to download its model), and [uv](https://docs.astral.sh/uv/) only for local backend development.
 
-Without a GPU the server runs Whisper on the CPU; Parakeet needs the GPU.
+Without a GPU both engines run on the CPU: Parakeet (the default for a new CPU install, with an 8-bit model) or Whisper (`small.en`), both in the range of Windows voice typing's cloud engine on LibriSpeech, Parakeet well ahead ([CPU benchmark](benchmarks/local_engines.md#on-the-cpu)). Older GPUs (GTX 10xx and earlier, compute capability below 7.5) are not supported: parakeet.cpp's GPU image is CUDA 13, which cannot run on them, and `./setup.sh` uses the CPU instead. An older driver is refused too; update it to 580 or newer.
 
 ### Quick start (Linux)
 
@@ -39,7 +39,7 @@ cd WhisperDoc
 It asks up to three questions (engine, developer environment, build now), then:
 
 1. creates `.env` from `backend/.env.template` (mode 600) and generates a random `WHISPER_DOC_API_KEY` into it if it is empty;
-2. picks GPU or CPU: the GPU only when `nvidia-smi` works and the Container Toolkit is installed;
+2. picks GPU or CPU: the GPU only when `nvidia-smi` works, the GPU and driver meet the requirements above, the Container Toolkit is installed, and a test GPU container starts;
 3. downloads the Parakeet model if you chose Parakeet;
 4. builds and starts the backend, and waits until `http://localhost:9989/health` answers (the first start downloads the model, which can take a few minutes).
 
@@ -48,7 +48,8 @@ Unattended, or to force a choice:
 | Flag | Effect |
 |---|---|
 | `--engine whisper\|parakeet` | The engine (default: ask, keeping `.env`'s `ASR_ENGINE`) |
-| `--cpu` / `--gpu` | Force the device (default: auto-detect). The CPU runs Whisper only |
+| `--cpu` / `--gpu` | Force the device (default: auto-detect). A new CPU install defaults to Parakeet |
+| `--uploads` | Also accept audio file uploads over HTTP (`POST /transcribe`, for scripts); off by default, as the apps dictate over the WebSocket |
 | `--dev` | Also set up the local backend development environment (uv) |
 | `-y`, `--yes` | No prompts: build and start |
 
@@ -70,13 +71,21 @@ Your API key is in `.env`; show it with `grep WHISPER_DOC_API_KEY .env`.
    ```bash
    python3 backend/tools/provision_parakeet.py
    ```
-3. **No NVIDIA GPU?** Add these lines to `.env` (Whisper only):
+3. **No NVIDIA GPU?** Add these lines to `.env`. For Parakeet (the fastest and most accurate on a CPU), with its 8-bit model (`python3 backend/tools/provision_parakeet.py --variant q8_0`) and the CPU image from `cpu_runtime_image` in `backend/engine/parakeet_manifest.json`:
+   ```dotenv
+   COMPOSE_FILE=docker-compose.yml:docker-compose.cpu.yml
+   PARAKEET_ACCELERATOR=CPU
+   PARAKEET_MODEL_FILE=tdt-0.6b-v2-q8_0.gguf
+   PARAKEET_IMAGE=ghcr.io/mudler/parakeet.cpp-server@sha256:aabf0487be1db4df62fe80ec2f98d8fb0761a5bf23e85db3b222f57776ba1b4b
+   ```
+   For Whisper:
    ```dotenv
    COMPOSE_FILE=docker-compose.yml:docker-compose.cpu.yml
    MODEL_DEVICE=cpu
    MODEL_COMPUTE_TYPE=int8
+   MODEL_NAME=small.en
+   WHISPER_BEAM_SIZE=1
    ```
-   A smaller `MODEL_NAME` such as `small.en` answers faster on a CPU.
 4. Build, start and check:
    ```bash
    docker compose build backend
@@ -108,14 +117,15 @@ Everything is set in `.env`; `backend/.env.template` documents every variable, i
 | Variable | Description | Default |
 |---|---|---|
 | `ASR_ENGINE` | `whisper` or `parakeet` | `whisper` |
-| `MODEL_NAME` | Whisper model, e.g. `tiny.en`, `large-v3-turbo` | `large-v3-turbo` |
+| `MODEL_NAME` | Whisper model, e.g. `small.en`, `large-v3-turbo` (`./setup.sh` sets `small.en` when an install moves to the CPU, unless you chose another model) | `large-v3-turbo` |
 | `MODEL_DEVICE` | `cuda` or `cpu` | `cuda` |
-| `MODEL_COMPUTE_TYPE` | `float16` on a GPU, `int8` on a CPU | `float16` |
+| `MODEL_COMPUTE_TYPE` | `int8_float16` on a GPU (same accuracy as `float16`, ~1.1 GB less memory), `int8` on a CPU; a type the device cannot run falls back to one it can | `int8_float16` |
 | `API_PORT` | Port the server listens on | `9989` |
 | `WHISPER_DOC_API_KEY` | Key for clients without sign-in | none (required) |
-| `PARAKEET_ACCELERATOR` | parakeet.cpp device (`CUDA0` is the first GPU) | `CUDA0` |
-| `PARAKEET_MAX_AUDIO_SECONDS` | Longest piece sent to Parakeet at once; longer audio is split at quiet points | `30` |
+| `PARAKEET_ACCELERATOR` | parakeet.cpp device: `CUDA0` (the first GPU) or `CPU`, which also needs the CPU image (`./setup.sh --cpu` sets both) | `CUDA0` |
+| `PARAKEET_MAX_AUDIO_SECONDS` | Longest piece sent to Parakeet at once; longer audio is split at quiet points and sent while you speak. `300` (GPU only) sends each dictation whole: 5–6% fewer errors on real long speech, but you wait for the whole decode after release (~2.4 s for 3 minutes), and the GPU's memory peaked ~3.3 GB above idle. On the CPU a long dictation would run past `PARAKEET_REQUEST_TIMEOUT_SECONDS` | `30` |
 | `BACKEND_IMAGE_NAME` | Docker image name | `whisperdoc-backend` |
+| `ENABLE_FILE_UPLOADS` | `true` accepts audio file uploads at `POST /transcribe`; off, the endpoint answers 404 | `false` |
 | `LOG_LEVEL` | `DEBUG`, `INFO` or `SUCCESS` | `INFO` |
 
 ## Everyday commands
@@ -126,13 +136,19 @@ docker compose down                # stop
 docker compose build backend && docker compose up -d --force-recreate backend   # after an update
 ```
 
-The model cache lives in `./model-cache`, so restarts don't download again. The container writes it as root, so deleting it needs `sudo`.
+The model cache lives in `./model-cache`, so restarts don't download again. The Whisper container hands it to its unprivileged user (see the troubleshooting entry below), so deleting it may need `sudo`.
 
 ## Troubleshooting
 
 **"No API KEY set" when starting.** `WHISPER_DOC_API_KEY` is empty in `.env`. Run `./setup.sh` (it generates one) or set it by hand.
 
-**A GPU error on `docker compose up`** (Docker can't satisfy the NVIDIA device request). Install and configure the NVIDIA Container Toolkit (see Requirements), or switch to the CPU with `./setup.sh --cpu` or the three `.env` lines under Manual setup.
+**A GPU error on `docker compose up`** (Docker can't satisfy the NVIDIA device request). Install and configure the NVIDIA Container Toolkit (see Requirements), or switch to the CPU with `./setup.sh --cpu` or the CPU `.env` lines under Manual setup.
+
+**`bpf_prog_query(BPF_CGROUP_DEVICE) failed: operation not permitted`.** Docker runs rootless, where the NVIDIA Container Toolkit cannot manage device cgroups. Set `no-cgroups = true` under `[nvidia-container-cli]` in `/etc/nvidia-container-runtime/config.toml`, restart Docker (`systemctl --user restart docker`), and rerun `./setup.sh`; until then it uses the CPU. Under rootless Docker the container's users appear on the host shifted into your subordinate ID range.
+
+**"is not supported: WhisperDoc needs an RTX 20 series or newer GPU" or "needs driver 580 or newer".** The GPU or its driver is below the requirements. Update the driver if that is the message; an older GPU runs on the CPU (`./setup.sh --cpu`).
+
+**Files in `model-cache` owned by another user.** The server runs as an unprivileged user (UID 10001) and takes ownership of Whisper's model files at start; `model-cache/parakeet` stays yours. Under rootless Docker the host shows it shifted into your subordinate ID range (110000, say).
 
 **"permission denied" on the Docker socket.** Add yourself to the `docker` group (`sudo usermod -aG docker $USER`), then log out and in.
 

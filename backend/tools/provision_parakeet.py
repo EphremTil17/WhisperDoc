@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 import os
+import stat
 import tempfile
 import urllib.request
 from pathlib import Path
@@ -20,6 +21,7 @@ from typing import Any, BinaryIO, cast
 CHUNK_SIZE = 1024 * 1024
 DEFAULT_MANIFEST = Path(__file__).parents[1] / "engine" / "parakeet_manifest.json"
 DEFAULT_DESTINATION = Path(__file__).parents[2] / "model-cache" / "parakeet"
+_MODEL_MODE = 0o644
 
 
 def _load_manifest(path: Path) -> dict[str, Any]:
@@ -77,6 +79,13 @@ def provision(
 
     if target.is_file() and target.stat().st_size == expected_size:
         if _sha256(target) == expected_sha256:
+            # Earlier provisioners left it 0600, which the sidecar cannot
+            # read: its root runs with every capability dropped (Compose's
+            # cap_drop: ALL), so it has no override for another user's file.
+            # Only a wrong mode is changed, so a file provisioned once by
+            # another user (sudo ./setup.sh) and already 0644 is left alone.
+            if stat.S_IMODE(target.stat().st_mode) != _MODEL_MODE:
+                target.chmod(_MODEL_MODE)
             print(f"Model already verified: {target}")
             return target
 
@@ -110,6 +119,9 @@ def provision(
                 f"Model SHA-256 mismatch: expected {expected_sha256}, received {actual_sha256}."
             )
 
+        # Public weights: readable by the sidecar, whose root has no
+        # capabilities (the temporary file was created 0600).
+        temporary_path.chmod(_MODEL_MODE)
         os.replace(temporary_path, target)
         temporary_path = None
         print(f"Provisioned verified model: {target}")

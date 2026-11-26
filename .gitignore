@@ -51,3 +51,7 @@ flutter_client/env.json
 # Inno Setup output; release installers are built by CI as GitHub Release assets
 flutter_client/windows/installer/*.exe
 win_x64_release/*.exe
+
+# The ASR lab harness lives outside the repo (WSL ~/whisperdoc-lab/harness;
+# archived on the feat/backend-asr-lab branch). Only its results are published.
+scripts/asr_lab/

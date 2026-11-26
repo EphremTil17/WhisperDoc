@@ -168,8 +168,12 @@ class RecordingController:
         """Processes transcription results and operational server errors."""
         event = msg.get("event")
 
-        if "text" in msg:
-            self._paste_text(msg["text"])
+        # Only a transcription is ever pasted: any other frame that happens to
+        # carry a "text" field must not reach the clipboard and the keyboard.
+        if event == "transcription":
+            text = msg.get("text")
+            if isinstance(text, str):
+                self._paste_text(text)
         elif event == "error":
             error_code = msg.get("error_code", "")
             message = msg.get("message", "Unknown error")
@@ -180,8 +184,6 @@ class RecordingController:
                 logger.error(f"{label}: {message}")
             else:
                 logger.error(f"Server error ({error_code or 'unknown'}): {message}")
-        elif event == "status":
-            logger.info(f"Server Status: {msg.get('message')}")
 
     def _paste_text(self, text: str) -> None:
         safe_text = Sanitizer.sanitize(text)

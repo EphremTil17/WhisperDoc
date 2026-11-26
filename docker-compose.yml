@@ -20,7 +20,7 @@ services:
       - ASR_ENGINE=${ASR_ENGINE:-whisper}
       - MODEL_NAME=${MODEL_NAME:-large-v3-turbo}
       - MODEL_DEVICE=${MODEL_DEVICE:-cuda}
-      - MODEL_COMPUTE_TYPE=${MODEL_COMPUTE_TYPE:-float16}
+      - MODEL_COMPUTE_TYPE=${MODEL_COMPUTE_TYPE:-int8_float16}
       - PARAKEET_BASE_URL=${PARAKEET_BASE_URL:-http://parakeet:8080}
       - PARAKEET_CONNECT_TIMEOUT_SECONDS=${PARAKEET_CONNECT_TIMEOUT_SECONDS:-2}
       - PARAKEET_REQUEST_TIMEOUT_SECONDS=${PARAKEET_REQUEST_TIMEOUT_SECONDS:-30}
@@ -64,7 +64,7 @@ services:
         required: false
 
   parakeet:
-    image: ${PARAKEET_IMAGE:-ghcr.io/mudler/parakeet.cpp-server@sha256:dfbe0fa76a49386b5dd413392b74c89bc68fcac0a445dbb4efec083d7dc1acbf}
+    image: ${PARAKEET_IMAGE:-ghcr.io/mudler/parakeet.cpp-server@sha256:5bcd997f99cef0b0b2be794e6125f39324e537928bc847ec152510905f62b86a}
     # Native parakeet.cpp model server, kept out of the API process so native
     # memory faults cannot corrupt it (docs/PARAKEET_NEMO_TO_CPP_MIGRATION.md).
     # Starts only when ASR_ENGINE=parakeet, via COMPOSE_PROFILES=${ASR_ENGINE}.

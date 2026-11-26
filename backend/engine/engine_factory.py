@@ -34,7 +34,7 @@ def create_engine() -> BaseEngine:
         return WhisperEngine(
             model_name=os.getenv("MODEL_NAME", "large-v3-turbo"),
             device=os.getenv("MODEL_DEVICE", "cuda"),
-            compute_type=os.getenv("MODEL_COMPUTE_TYPE", "float16"),
+            compute_type=os.getenv("MODEL_COMPUTE_TYPE", "int8_float16"),
         )
 
     if engine_name == "parakeet":

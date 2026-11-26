@@ -1,5 +1,9 @@
 # Lightweight API image for the isolated parakeet.cpp model process.
-FROM mwader/static-ffmpeg:9.0.2 AS ffmpeg-source
+
+# Audio-only static ffmpeg (~3.4 MB instead of 135 MB; see the script).
+FROM alpine:3.22 AS ffmpeg-source
+COPY tools/build_ffmpeg_audio.sh /build_ffmpeg_audio.sh
+RUN sh /build_ffmpeg_audio.sh 9.0.2
 
 FROM python:3.12-slim AS builder
 
@@ -31,8 +35,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     TEMP=/tmp \
     TMP=/tmp
 
-COPY --from=ffmpeg-source /ffmpeg /ffprobe /usr/local/bin/
+COPY --from=ffmpeg-source /out/ffmpeg /usr/local/bin/
 COPY --from=builder /app/.venv /app/.venv
+
+# This model-free API writes only to /tmp (a tmpfs in Compose), so it needs
+# no root: a compromise of the process stays an unprivileged user.
+RUN useradd --system --no-create-home --uid 10001 whisperdoc
+USER 10001
 
 ARG API_PORT=9989
 ENV API_PORT=${API_PORT}

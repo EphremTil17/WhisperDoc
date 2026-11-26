@@ -23,8 +23,11 @@ dependencies = [
 whisper = [
     "ctranslate2~=4.9.0",
     "faster-whisper~=1.2.1",
+    # cuBLAS (with the NVRTC it depends on), not cuDNN: CTranslate2 4.9 has no
+    # cuDNN code path on any GPU, so nvidia-cudnn-cu12 (1.1 GB) is not
+    # installed. Lab check 2026-11 (docs/benchmarks/local_engines.md): 2,992 of
+    # 3,000 transcripts byte-identical without it, same WER.
     "nvidia-cublas-cu12",
-    "nvidia-cudnn-cu12",
 ]
 [dependency-groups]
 dev = [

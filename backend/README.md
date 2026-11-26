@@ -7,8 +7,10 @@ The self-hosted speech server: FastAPI in a read-only Docker container, with a p
 | Endpoint | What it does |
 |---|---|
 | `GET /health` | Server status and whether the model is loaded |
-| `POST /transcribe` | Transcribes an uploaded audio file. Needs `Authorization: Bearer <key>` and a `Content-Length`; uploads are capped at 25 MB, checked from the headers before the body is read (401 / 411 / 413) |
+| `POST /transcribe` | Off by default (404); turn on with `ENABLE_FILE_UPLOADS=true` or `./setup.sh --uploads`. Transcribes an uploaded audio file. Needs `Authorization: Bearer <key>` and a `Content-Length`; uploads are capped at 25 MB, checked from the headers before the body is read (401 / 411 / 413) |
 | `GET /ws` | The streaming WebSocket: a JSON handshake with a token first, then PCM audio; transcripts come back as JSON |
+
+Every frame, error code, close code, limit and status is in the [protocol reference](../docs/protocol.md).
 
 ## Layout
 
@@ -16,7 +18,7 @@ The self-hosted speech server: FastAPI in a read-only Docker container, with a p
 |---|---|
 | `api_server.py` | The FastAPI app: routes, startup, the upload guard |
 | `engine/` | The engine interface, Whisper and Parakeet engines, the model manager (load and unload on demand), silence-based chunking for long audio |
-| `protocol/` | The WebSocket handshake state machine and session handling |
+| `protocol/` | The `/ws` session: connection lifecycle and handshake (`websocket_handler.py`), frames and error codes (`messages.py`), one utterance's transcription under per-user locks (`utterance.py`), and the idle timers (`eviction.py`) |
 | `auth/` | OIDC (JWKS, RS256) and the static API key |
 | `security/` | Bans, flood control, and transcript sanitizing |
 | `tools/` | Parakeet model provisioning (digest-verified) and its log filter |
@@ -26,8 +28,8 @@ The self-hosted speech server: FastAPI in a read-only Docker container, with a p
 
 | Engine | Where it runs | Notes |
 |---|---|---|
-| Whisper (`ASR_ENGINE=whisper`) | In the API process, on CTranslate2 | GPU (`float16`) or CPU (`int8`); any faster-whisper model via `MODEL_NAME` |
-| Parakeet (`ASR_ENGINE=parakeet`) | The `parakeet` container (parakeet.cpp) | NVIDIA GPU only; English; long audio is split at quiet points with timestamp-aware overlap |
+| Whisper (`ASR_ENGINE=whisper`) | In the API process, on CTranslate2 | GPU (`int8_float16`; RTX 20 series or newer, driver 580+) or CPU (`int8`); any faster-whisper model via `MODEL_NAME` |
+| Parakeet (`ASR_ENGINE=parakeet`) | The `parakeet` container (parakeet.cpp) | An NVIDIA GPU, or the CPU (parakeet.cpp's CPU image with the 8-bit model: about 3x faster than Whisper turbo there and about as fast as `small.en`, at better accuracy than either); English; long audio is split at quiet points with timestamp-aware overlap, and each part is transcribed while the dictation is still being recorded, so after key release only the last part is left |
 
 Measurements: [speech engine benchmarks](../docs/benchmarks/README.md#speech-engines) and the [Parakeet report](engine/PARAKEET_BENCHMARK.md).
 

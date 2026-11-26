@@ -21,6 +21,7 @@ from tests.fakes import (
     FakeClock,
     FakeEngine,
     FakeIdP,
+    StreamingFakeEngine,
     clear_oidc_caches,
     configure_server,
     install_idp,
@@ -204,12 +205,35 @@ def test_malformed_json_closes_the_session(client):
 
 
 @pytest.mark.parametrize("payload", ["[1, 2]", '"hello"', "null", "42"])
-def test_json_that_is_not_an_object_is_an_internal_error(client, payload):
+def test_json_that_is_not_an_object_is_malformed(client, payload):
     with client.websocket_connect("/ws") as ws:
         connect_and_authenticate(ws)
         ws.send_text(payload)
-        frame = expect_error(ws, "SERVER_ERROR", 1011, 1011)
-    assert frame["message"] == "Internal server error"
+        frame = expect_error(ws, "MALFORMED_JSON", 1008, 1008)
+    assert frame["message"] == "Malformed JSON"
+
+
+@pytest.mark.parametrize("payload", ["[1, 2]", "null"])
+def test_non_object_hello_is_malformed_not_a_server_error(client, payload):
+    with client.websocket_connect("/ws") as ws:
+        ws.receive_json()
+        ws.send_text(payload)
+        expect_error(ws, "MALFORMED_JSON", 1008, 1008)
+
+
+def test_non_string_token_is_an_auth_failure(client):
+    with client.websocket_connect("/ws") as ws:
+        ws.receive_json()
+        ws.send_json({**hello(), "token": 12345})
+        expect_error(ws, "AUTH_FAILED", 403, 1008)
+
+
+@pytest.mark.parametrize("version", [3, None, ["3.2.0"], {"v": "3.2.0"}])
+def test_non_string_version_is_treated_as_outdated(client, version):
+    with client.websocket_connect("/ws") as ws:
+        ws.receive_json()
+        ws.send_json(hello(version=version))
+        expect_error(ws, "VERSION_OUTDATED", 1008, 1008)
 
 
 # ---------------------------------------------------------------------------
@@ -242,6 +266,24 @@ def test_oidc_token_authenticates_and_can_transcribe(client, idp, idp_key, engin
 def test_jwt_passed_as_api_key_is_accepted_through_the_oidc_door(client, idp, idp_key):
     with client.websocket_connect("/ws") as ws:
         connect_and_authenticate(ws, token=make_token(idp_key))
+
+
+def test_jwt_through_the_api_key_door_keeps_its_own_identity(client, idp, idp_key):
+    """Concurrency is per identity: two users' JWTs must not share the static
+    key's slot just because they arrived without auth_type=oidc."""
+    with (
+        client.websocket_connect("/ws") as first,
+        client.websocket_connect("/ws") as second,
+        client.websocket_connect("/ws") as static,
+    ):
+        connect_and_authenticate(first, token=make_token(idp_key, sub="alice"))
+        connect_and_authenticate(second, token=make_token(idp_key, sub="bob"))
+        connect_and_authenticate(static)
+        assert api_server.manager is not None
+        identities = sorted(
+            data["user_id"] for data in api_server.manager.active_connections.values()
+        )
+    assert identities == ["alice", "bob", "static_apiKey"]
 
 
 @pytest.mark.parametrize(
@@ -349,6 +391,66 @@ def test_audio_beyond_the_buffer_limit_is_refused(client, monkeypatch, engine):
     assert engine.heard == []
 
 
+@pytest.fixture
+def streaming_server(monkeypatch):
+    """A running server whose engine transcribes fixed windows early."""
+
+    def start(**engine_options):
+        engine = StreamingFakeEngine(**engine_options)
+        configure_server(monkeypatch, engine)
+        return engine, TestClient(api_server.app)
+
+    return start
+
+
+def test_stream_engine_decodes_windows_before_end_of_stream(streaming_server):
+    engine, server = streaming_server(every=1000)
+    with server, server.websocket_connect("/ws") as ws:
+        connect_and_authenticate(ws)
+        for _ in range(5):
+            ws.send_bytes(pcm(300))  # 600 bytes a frame, 3000 in all
+        assert engine.committed.wait(5), "a fixed window must be sent early"
+        ws.send_json({"event": "end-of-stream"})
+        frame = ws.receive_json()
+
+        ws.send_bytes(pcm(10))  # the next utterance starts a fresh stream
+        ws.send_json({"event": "end-of-stream"})
+        second = ws.receive_json()
+
+    assert frame["text"] == "3000 bytes streamed"
+    assert second["text"] == "20 bytes streamed"
+    commits, heard = engine.finished[0]
+    # Which windows commit early depends on timing; at least one must have
+    # been decoded while audio was still arriving.
+    assert commits and commits[0] < 3000
+    assert heard == pcm(300) * 5
+    assert engine.heard == [], "a stream engine never needs a WAV file"
+
+
+def test_failed_early_commit_falls_back_to_the_batch_path(streaming_server):
+    engine, server = streaming_server(every=100, fail_commits=True)
+    with server, server.websocket_connect("/ws") as ws:
+        connect_and_authenticate(ws)
+        for _ in range(3):
+            ws.send_bytes(pcm(100))
+        ws.send_json({"event": "end-of-stream"})
+        frame = ws.receive_json()
+
+    assert frame["text"] == "600 bytes", "the whole utterance, transcribed in batch"
+    assert engine.finished == []
+    assert [len(h.pcm) for h in engine.heard] == [600]
+
+
+def test_one_frame_cannot_overshoot_the_buffer_limit(client, monkeypatch, engine):
+    monkeypatch.setattr(websocket_handler, "MAX_BUFFER_SIZE", 8)
+    with client.websocket_connect("/ws") as ws:
+        connect_and_authenticate(ws)
+        ws.send_bytes(pcm(3))  # 6 bytes: below the limit
+        ws.send_bytes(pcm(2))  # would make 10 > 8
+        expect_error(ws, "BUFFER_EXCEEDED", 1009, 1009)
+    assert engine.heard == []
+
+
 def test_audio_up_to_the_buffer_limit_is_transcribed(client, monkeypatch, engine):
     monkeypatch.setattr(websocket_handler, "MAX_BUFFER_SIZE", 8)
     with client.websocket_connect("/ws") as ws:
@@ -383,6 +485,8 @@ def _violate(ws, violation):
         ws.send_json({"event": "end-of-stream"})
     elif violation == "malformed-json":
         ws.send_text("{nope")
+    elif violation == "non-object-json":
+        ws.send_text("[]")
     elif violation == "bad-api-key":
         ws.send_json(hello(token="guess"))
     elif violation == "outdated-client":
@@ -415,6 +519,7 @@ def _assert_banned(client):
         "audio-before-hello",
         "event-before-hello",
         "malformed-json",
+        "non-object-json",
         "bad-api-key",
         "outdated-client",
         "bad-oidc-token",
@@ -472,6 +577,24 @@ def test_ban_expires_after_its_duration(client, monkeypatch):
     clock.advance(1)
     with client.websocket_connect("/ws") as ws:
         connect_and_authenticate(ws)
+
+
+def test_failed_upload_keys_ban_the_ip_for_both_doors(client):
+    """/transcribe shares the WebSocket's governance: guessing keys over HTTP
+    bans the IP, and a banned IP is refused on the HTTP door too."""
+    upload = {"file": ("clip.wav", b"RIFF0000WAVE", "audio/wav")}
+    for _ in range(BAN_THRESHOLD):
+        reply = client.post(
+            "/transcribe", files=upload, headers={"Authorization": "Bearer guess"}
+        )
+        assert reply.status_code == 401
+
+    _assert_banned(client)
+    reply = client.post(
+        "/transcribe", files=upload, headers={"Authorization": f"Bearer {API_KEY}"}
+    )
+    assert reply.status_code == 429
+    assert 295 <= int(reply.headers["Retry-After"]) <= 300
 
 
 def test_connection_flood_bans_the_ip(client, monkeypatch):

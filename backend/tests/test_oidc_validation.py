@@ -276,11 +276,17 @@ def test_loopback_issuer_may_use_plain_http(monkeypatch, signing_key):
         clear_oidc_caches()
 
 
-def test_failed_discovery_is_retried_on_the_next_request(clock, idp, signing_key):
+def test_failed_discovery_is_retried_once_the_backoff_ends(clock, idp, signing_key):
     idp.discovery_status = 503
     assert oidc.validate_oidc_token(make_token(signing_key)) is None
 
+    # During an outage, tokens fail fast instead of each waiting on the IdP.
     idp.discovery_status = 200
+    for _ in range(5):
+        assert oidc.validate_oidc_token(make_token(signing_key)) is None
+    assert idp.discovery_fetches == 1
+
+    clock.advance(oidc._FETCH_FAILURE_BACKOFF_SECONDS)
     assert oidc.validate_oidc_token(make_token(signing_key)) is not None
     assert idp.discovery_fetches == 2
 
@@ -290,7 +296,15 @@ def test_jwks_outage_fails_closed_and_recovers(clock, idp, signing_key):
     assert oidc.validate_oidc_token(make_token(signing_key)) is None
 
     idp.jwks_status = 200
+    clock.advance(oidc._FETCH_FAILURE_BACKOFF_SECONDS)
     assert oidc.validate_oidc_token(make_token(signing_key)) is not None
+
+
+def test_idp_redirects_are_not_followed(clock, idp, signing_key):
+    """A redirect would let jwks_uri escape the same-origin check."""
+    idp.discovery_status = 302
+    assert oidc.validate_oidc_token(make_token(signing_key)) is None
+    assert idp.jwks_fetches == 0
 
 
 def test_cached_jwks_without_reachable_discovery_fails_closed(clock, idp, signing_key):
@@ -334,6 +348,7 @@ def test_warmup_survives_an_unreachable_idp(clock, idp):
 
     idp.discovery_status = 200
     idp.jwks_status = 502
+    clock.advance(oidc._FETCH_FAILURE_BACKOFF_SECONDS)
     oidc.warmup_oidc()
     assert idp.jwks_fetches == 1
 

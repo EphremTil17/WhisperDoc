@@ -34,7 +34,7 @@ def _manager_with_result(text: str) -> tuple[ConnectionManager, AsyncMock]:
 async def test_sanitize_transcripts_switch(enabled, expected):
     manager, mock_ws = _manager_with_result("café \x1b[31mred")
 
-    with patch("protocol.websocket_handler.SANITIZE_TRANSCRIPTS", enabled):
+    with patch("protocol.utterance.SANITIZE_TRANSCRIPTS", enabled):
         await manager.transcribe_and_send(mock_ws)
 
     payload = mock_ws.send_json.call_args.args[0]

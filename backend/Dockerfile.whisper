@@ -1,6 +1,9 @@
 # --- STAGE 0: FFmpeg Source ---
-# We use a specialized static build to avoid 600MB of apt-dependencies
-FROM mwader/static-ffmpeg:9.0.2 AS ffmpeg-source
+# Audio-only static ffmpeg for /transcribe uploads (~3.4 MB instead of 135 MB,
+# no network protocols; see the script). faster-whisper itself decodes with PyAV.
+FROM alpine:3.22 AS ffmpeg-source
+COPY tools/build_ffmpeg_audio.sh /build_ffmpeg_audio.sh
+RUN sh /build_ffmpeg_audio.sh 9.0.2
 
 # --- STAGE 1: Builder ---
 FROM python:3.12-slim AS builder
@@ -28,7 +31,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Copy backend source and install the project itself into the same venv
 COPY . .
 
-# We aggressively prune unnecessary files (.a, .pyc, etc) to prevent layer expansion
+# We aggressively prune unnecessary files (.a, .pyc, etc) to prevent layer expansion.
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --python /usr/local/bin/python3 --locked --no-dev --no-editable --extra whisper && \
     find /app/.venv -name "*.a" -delete && \
@@ -52,8 +55,11 @@ ENV TMPDIR=/tmp
 ENV TEMP=/tmp
 ENV TMP=/tmp
 
-# The "Secret Sauce": Tell the system where the CUDA libs are hidden in Python site-packages
-ENV LD_LIBRARY_PATH=/app/.venv/lib/python3.12/site-packages/nvidia/cublas/lib:/app/.venv/lib/python3.12/site-packages/nvidia/cudnn/lib:$LD_LIBRARY_PATH
+# Where CTranslate2 finds cuBLAS and cuBLASLt finds NVRTC, both Python wheels.
+# cuBLASLt loads NVRTC to compile some kernels at run time on other GPUs than
+# the benchmark RTX 3060 Ti, so it ships even though that card never loads it.
+# cuDNN is not installed: CTranslate2 4.9 has no cuDNN code path on any GPU.
+ENV LD_LIBRARY_PATH=/app/.venv/lib/python3.12/site-packages/nvidia/cublas/lib:/app/.venv/lib/python3.12/site-packages/nvidia/cuda_nvrtc/lib:$LD_LIBRARY_PATH
 
 # 2. Install ONLY runtime essentials (libgomp1 is required for Whisper's math)
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -62,7 +68,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # 3. Copy static FFmpeg binaries from Stage 0
-COPY --from=ffmpeg-source /ffmpeg /ffprobe /usr/local/bin/
+COPY --from=ffmpeg-source /out/ffmpeg /usr/local/bin/
+
+# The server runs as whisperdoc, not root: the entrypoint hands it the model
+# cache, then drops every privilege (see the script).
+RUN useradd --system --no-create-home --uid 10001 whisperdoc \
+    && mkdir -p /app/model-cache && chown whisperdoc:whisperdoc /app/model-cache
+COPY --chmod=755 tools/whisper_entrypoint.sh /usr/local/bin/whisperdoc-entrypoint
 
 # 4. Copy the UV-managed virtual environment from the builder stage
 COPY --from=builder /app/.venv /app/.venv
@@ -88,4 +100,5 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=180s --retries=3 \
 
 # Exec form wrapping sh -c to preserve env var expansion (${API_PORT}).
 # The shell expands ${API_PORT}, then exec replaces it so uvicorn becomes PID 1.
+ENTRYPOINT ["/usr/local/bin/whisperdoc-entrypoint"]
 CMD ["sh", "-c", "exec python -m uvicorn api_server:app --host 0.0.0.0 --port ${API_PORT} --ws websockets-sansio --proxy-headers --ws-max-size 1048576 --timeout-keep-alive 60"]

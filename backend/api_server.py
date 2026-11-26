@@ -5,7 +5,6 @@ Uses the ASR engine selected by configuration
 """
 
 import asyncio
-import importlib
 import os
 import shutil
 import subprocess
@@ -26,22 +25,14 @@ from fastapi import (
 )
 from fastapi.responses import JSONResponse
 
-from auth import get_api_key, validate_token, warmup_oidc
+from auth import get_api_key, rejection_counts, validate_token, warmup_oidc
 from engine.engine_factory import create_engine
 from logging_config import log
-from protocol.websocket_handler import (
-    MAX_BUFFER_SIZE,
-    ConnectionManager,
-    sanitized_segments,
-)
+from protocol.utterance import sanitized_segments
+from protocol.websocket_handler import MAX_BUFFER_SIZE, ConnectionManager
 
-# Initialize uvloop for performance before anything else
-try:
-    uvloop = importlib.import_module("uvloop")
-    asyncio.set_event_loop_policy(uvloop.EventLoopPolicy())
-except ImportError:
-    pass
-
+# The event loop is uvicorn's: its default `--loop auto` builds a uvloop loop
+# whenever uvloop is installed (it is, on Linux; see pyproject.toml).
 
 # Read version from environment variable (Docker). The port is passed to
 # uvicorn on the command line (see Dockerfile.*).
@@ -53,7 +44,17 @@ APP_VERSION = os.getenv("WHISPER_DOC_VERSION", "0.0.0-dev")
 MIN_CLIENT_VERSION = os.getenv("MIN_CLIENT_VERSION", "0.0.0")
 SEC_CLIENT_VERSION = os.getenv("SEC_CLIENT_VERSION", "0.0.0")
 
-# --- HTTP Upload Limits ---
+
+# --- HTTP Uploads ---
+# POST /transcribe takes audio files. No client uses it (they dictate over
+# /ws), so it is off unless ENABLE_FILE_UPLOADS=true (./setup.sh --uploads):
+# off, it answers 404 before authentication, like any unknown path.
+def uploads_enabled(setting: str | None) -> bool:
+    """ENABLE_FILE_UPLOADS turns uploads on only when it says true."""
+    return (setting or "").strip().lower() == "true"
+
+
+FILE_UPLOADS_ENABLED = uploads_enabled(os.getenv("ENABLE_FILE_UPLOADS"))
 # Whole request body (file + multipart framing), enforced before parsing.
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 # Same audio-length ceiling as the WebSocket path (16 kHz, 16-bit mono).
@@ -182,10 +183,27 @@ async def _reject_upload(request: Request) -> JSONResponse | None:
     FastAPI parses (and spools to disk) a multipart body before route
     dependencies run, so checking auth in a dependency let unauthenticated
     clients upload up to the size cap. Both checks happen here, on headers only.
+
+    Uploads share the WebSocket's per-IP governance: a banned IP is refused
+    here too, and a failed key counts as a violation, so the HTTP door is not
+    an unthrottled way to guess the API key.
     """
+    ip = request.client.host if request.client else "unknown"
+    governance = manager.governance if manager else None
+    if governance:
+        banned, remaining = governance.is_ip_banned(ip)
+        if banned:
+            return JSONResponse(
+                status_code=429,
+                content={"detail": f"IP Banned. Cooldown: {remaining}s"},
+                headers={"Retry-After": str(remaining)},
+            )
+
     header = request.headers.get("authorization", "")
     token = header[7:] if header.lower().startswith("bearer ") else header
     if not token or not await asyncio.to_thread(validate_token, token):
+        if governance and rejection_counts(token):
+            governance.record_protocol_violation(ip)
         return JSONResponse(status_code=401, content={"detail": "Invalid API Key"})
 
     length = request.headers.get("content-length")
@@ -205,6 +223,8 @@ async def _reject_upload(request: Request) -> JSONResponse | None:
 
 @app.middleware("http")
 async def guard_transcribe_uploads(request: Request, call_next):
+    if request.url.path == "/transcribe" and not FILE_UPLOADS_ENABLED:
+        return JSONResponse(status_code=404, content={"detail": "Not Found"})
     if request.method == "POST" and request.url.path == "/transcribe":
         rejection = await _reject_upload(request)
         if rejection is not None:
@@ -266,6 +286,10 @@ def _convert_to_pcm_wav(source: str, target: str) -> None:
                 "ffmpeg",
                 "-nostdin",
                 "-y",
+                # A crafted upload (an HLS/concat playlist posing as audio)
+                # must not make ffmpeg fetch URLs: local files only.
+                "-protocol_whitelist",
+                "file",
                 "-i",
                 source,
                 "-t",
@@ -306,6 +330,7 @@ def _convert_to_pcm_wav(source: str, target: str) -> None:
         401: {"description": "Missing or invalid API key"},
         411: {"description": "Content-Length required"},
         413: {"description": "Upload or audio too large"},
+        429: {"description": "IP banned after repeated failed authentication"},
         500: {"description": "Transcription failed"},
         503: {"description": "System not initialized"},
     },
@@ -387,15 +412,18 @@ async def websocket_endpoint(websocket: WebSocket):
         while True:
             # Receive both text and bytes
             message = await websocket.receive()
-            if "text" in message:
+            if message["type"] == "websocket.disconnect":
+                break
+            if message.get("text") is not None:
                 await manager.handle_message(websocket, message["text"])
-            elif "bytes" in message:
+            elif message.get("bytes") is not None:
                 await manager.handle_message(websocket, message["bytes"])
+        manager.disconnect(websocket)
 
     except WebSocketDisconnect:
         manager.disconnect(websocket)
     except RuntimeError:
-        # Happens when server closes the connection while loop is waiting for receive()
+        # The server closed the socket (a rejection) while receive() waited.
         manager.disconnect(websocket)
     except Exception as e:
         log.error(f"Unexpected WebSocket error: {e}")

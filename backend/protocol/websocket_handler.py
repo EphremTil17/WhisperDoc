@@ -1,93 +1,37 @@
+"""The /ws session: connection lifecycle, routing, and the handshake.
+
+The pieces it composes live beside it: the wire format in messages.py, one
+utterance's transcription in utterance.py, and the idle timers in eviction.py.
+"""
+
 import asyncio
 import json
 import os
-import tempfile
+import secrets
 import time
-import wave
 from collections import defaultdict
 from typing import Any, Dict
 
 from fastapi import WebSocket
 
-from auth import validate_token
-from engine.base_engine import BaseEngine, TranscriptionResult
+from auth import authenticate, rejection_counts
+from engine.base_engine import BaseEngine
 from logging_config import log
-from security.governance import (
-    HANDSHAKE_TIMEOUT_SECONDS,
-    IDLE_TIMEOUT_SECONDS,
-    MAX_CONNECTIONS,
-    NO_AUDIO_GRACE_SECONDS,
-    SecurityGovernance,
+from protocol import utterance
+from protocol.eviction import Eviction, stale_connections
+from protocol.messages import (
+    ErrorCode,
+    describe_client,
+    error_frame,
+    get_client_host,
+    is_lower,
+    str_field,
 )
-from security.sanitizer import Sanitizer
+from protocol.utterance import Transcriber, sanitized_segments
+from security.governance import MAX_CONNECTIONS, SecurityGovernance
 
 # Max buffer size (in bytes) for 5 minutes of 16kHz, 16-bit mono audio
 MAX_BUFFER_SIZE = int(os.getenv("MAX_BUFFER_SIZE", "9600000"))
-
-# Output sanitization gate. Fail-safe parsing: any value other than "false"
-# keeps it on. Disable only for raw-output benchmarking.
-SANITIZE_TRANSCRIPTS = (
-    os.getenv("SANITIZE_TRANSCRIPTS", "true").strip().lower() != "false"
-)
-
-
-def sanitized_segments(result: TranscriptionResult) -> list[dict[str, Any]]:
-    """Segments as JSON-ready dicts, sanitized once per segment.
-
-    Shared by the WebSocket and HTTP paths so both apply the same output
-    gate; the full text is derived from these to stay consistent.
-    """
-    return [
-        {
-            "start": s.start,
-            "end": s.end,
-            "text": Sanitizer.sanitize(s.text) if SANITIZE_TRANSCRIPTS else s.text,
-        }
-        for s in result.segments
-    ]
-
-
-def get_client_host(websocket: WebSocket) -> str:
-    client = websocket.client
-    return client.host if client else "unknown"
-
-
-def describe_client(websocket: WebSocket) -> str:
-    client = websocket.client
-    return str(client) if client else "unknown"
-
-
-def is_lower(v1: str, v2: str) -> bool:
-    """Return True if semver v1 < v2.  Fail-secure: unparseable → True."""
-    try:
-        v1_parts = [int(p) for p in v1.split("+")[0].split("-")[0].split(".")]
-        v2_parts = [int(p) for p in v2.split("+")[0].split("-")[0].split(".")]
-        for i in range(3):
-            p1 = v1_parts[i] if i < len(v1_parts) else 0
-            p2 = v2_parts[i] if i < len(v2_parts) else 0
-            if p1 < p2:
-                return True
-            if p1 > p2:
-                return False
-        return False
-    except Exception:
-        return True
-
-
-# --- Structured Error Codes (string enums for JSON "error_code" field) ---
-class ErrorCode:
-    AUTH_FAILED = "AUTH_FAILED"
-    HANDSHAKE_REQUIRED = "HANDSHAKE_REQUIRED"
-    VERSION_OUTDATED = "VERSION_OUTDATED"
-    IP_BANNED = "IP_BANNED"
-    MAX_CONNECTIONS = "MAX_CONNECTIONS"
-    MALFORMED_JSON = "MALFORMED_JSON"
-    INVALID_EVENT = "INVALID_EVENT"
-    DUPLICATE_HANDSHAKE = "DUPLICATE_HANDSHAKE"
-    NO_AUDIO = "NO_AUDIO"
-    BUFFER_EXCEEDED = "BUFFER_EXCEEDED"
-    TRANSCRIPTION_FAILED = "TRANSCRIPTION_FAILED"
-    SERVER_ERROR = "SERVER_ERROR"
 
 
 class ConnectionManager:
@@ -108,8 +52,10 @@ class ConnectionManager:
         self.governance = SecurityGovernance()
         self.last_tracker_cleanup = time.time()
 
-        # Identity-Pinned Concurrency (IPC) Guard: 1 transcription per user at a time
+        # Identity-Pinned Concurrency (IPC) Guard: 1 transcription per user at a
+        # time, shared with HTTP uploads (api_server) and pruned hourly here.
         self.user_semaphores = defaultdict(lambda: asyncio.Semaphore(1))
+        self.transcriber = Transcriber(engine, self.user_semaphores)
 
         # Background tasks, owned by start()/stop() (called from the app lifespan)
         self._cleanup_task: asyncio.Task | None = None
@@ -118,7 +64,7 @@ class ConnectionManager:
         log.info(
             f"ConnectionManager initialized. Proxy-Ready. Max Connections: {MAX_CONNECTIONS}"
         )
-        if not SANITIZE_TRANSCRIPTS:
+        if not utterance.SANITIZE_TRANSCRIPTS:
             log.warning(
                 "Transcript sanitization DISABLED (SANITIZE_TRANSCRIPTS=false). "
                 "Raw model output is sent to clients; re-enable after benchmarking."
@@ -156,18 +102,10 @@ class ConnectionManager:
             log.warning(
                 f"BANNED CLIENT: {ip} rejected. Active ban in effect. Retry in {remaining}s."
             )
+            message = f"IP Banned. Cooldown: {remaining}s"
             await websocket.accept()
-            await websocket.send_json(
-                {
-                    "event": "error",
-                    "code": 1008,
-                    "error_code": ErrorCode.IP_BANNED,
-                    "message": f"IP Banned. Cooldown: {remaining}s",
-                }
-            )
-            await websocket.close(
-                code=1008, reason=f"IP Banned. Cooldown: {remaining}s"
-            )
+            await websocket.send_json(error_frame(1008, ErrorCode.IP_BANNED, message))
+            await websocket.close(code=1008, reason=message)
             return
 
         # 2. Max Connections Check
@@ -175,25 +113,21 @@ class ConnectionManager:
             log.warning(
                 f"Connection rejected for {describe_client(websocket)}: Max connections reached."
             )
+            message = "Max concurrent connections reached"
             await websocket.accept()
             await websocket.send_json(
-                {
-                    "event": "error",
-                    "code": 1008,
-                    "error_code": ErrorCode.MAX_CONNECTIONS,
-                    "message": "Max concurrent connections reached",
-                }
+                error_frame(1008, ErrorCode.MAX_CONNECTIONS, message)
             )
-            await websocket.close(
-                code=1008, reason="Max concurrent connections reached"
-            )
+            await websocket.close(code=1008, reason=message)
             return
 
         # 3. Track Attempt
         self.governance.record_connection_attempt(ip)
 
         await websocket.accept()
-        conn_id = str(id(websocket))[-4:]
+        # Random, not derived from id(): object addresses repeat across
+        # connections, which made log lines of two sessions share an id.
+        conn_id = secrets.token_hex(2)
         now = time.time()
         self.active_connections[websocket] = {
             "buffer": bytearray(),
@@ -226,10 +160,6 @@ class ConnectionManager:
                 f"[{conn_id}] WebSocket client disconnected: {describe_client(websocket)}"
             )
 
-    # ------------------------------------------------------------------
-    # Error rejection helper
-    # ------------------------------------------------------------------
-
     async def _reject(
         self,
         websocket: WebSocket,
@@ -249,23 +179,15 @@ class ConnectionManager:
         and close reasons are capped at 123 bytes, so a long one made close()
         raise.
         """
-        ip = get_client_host(websocket)
         if record_violation:
-            self.governance.record_protocol_violation(ip)
-        await websocket.send_json(
-            {
-                "event": "error",
-                "code": code,
-                "error_code": error_code,
-                "message": message,
-            }
-        )
+            self.governance.record_protocol_violation(get_client_host(websocket))
+        await websocket.send_json(error_frame(code, error_code, message))
         await websocket.close(code=close_code)
         if do_disconnect:
             self.disconnect(websocket)
 
     # ------------------------------------------------------------------
-    # Background cleanup (decomposed)
+    # Background cleanup
     # ------------------------------------------------------------------
 
     async def _cleanup_inactive_connections(self):
@@ -279,59 +201,26 @@ class ConnectionManager:
             except Exception as e:
                 log.error(f"Error in cleanup task: {e}")
 
-    def _identify_stale_connections(self, now: float) -> list:
-        """Return list of (websocket, close_code, reason) for stale connections."""
-        to_disconnect = []
-        for websocket, data in self.active_connections.items():
-            idle_time = now - data["last_activity"]
-
-            if (
-                not data["handshake_completed"]
-                and idle_time > HANDSHAKE_TIMEOUT_SECONDS
-            ):
-                log.warning(
-                    f"Closing un-handshaked connection from {describe_client(websocket)} (Timeout)"
+    def _identify_stale_connections(self, now: float) -> list[Eviction]:
+        """The sockets to close now (see eviction.py), violations recorded."""
+        evictions = stale_connections(self.active_connections, now)
+        for eviction in evictions:
+            if eviction.violation:
+                self.governance.record_protocol_violation(
+                    get_client_host(eviction.websocket)
                 )
-                to_disconnect.append((websocket, 1008, "Handshake timeout"))
-                self.governance.record_protocol_violation(get_client_host(websocket))
-                continue
+        return evictions
 
-            if idle_time > IDLE_TIMEOUT_SECONDS:
-                log.warning(
-                    f"Closing inactive connection for client {describe_client(websocket)}"
-                )
-                to_disconnect.append((websocket, 4000, "Inactivity timeout"))
-                continue
-
-            # Anti-slot-hogging: kick authenticated connections with no audio activity.
-            # Catches clients that hold a slot via keep-alive pings without ever transcribing.
-            # Uses last_audio_received (set only on binary audio chunks) rather than a
-            # lifetime throughput average, which false-positives on short push-to-talk clips.
-            if data["handshake_completed"]:
-                connection_age = now - data["connected_at"]
-                last_audio = data.get("last_audio_received")
-                no_audio_ever = (
-                    last_audio is None and connection_age > NO_AUDIO_GRACE_SECONDS
-                )
-                audio_stale = (
-                    last_audio is not None and (now - last_audio) > IDLE_TIMEOUT_SECONDS
-                )
-                if no_audio_ever or audio_stale:
-                    log.warning(
-                        f"Closing slot-hogging connection from {describe_client(websocket)} (no audio activity)"
-                    )
-                    to_disconnect.append((websocket, 4001, "No audio activity"))
-
-        return to_disconnect
-
-    async def _execute_disconnections(self, to_disconnect: list) -> None:
+    async def _execute_disconnections(self, evictions: list[Eviction]) -> None:
         """Close and remove stale connections."""
-        for websocket, code, reason in to_disconnect:
+        for eviction in evictions:
             try:
-                await websocket.close(code=code, reason=reason)
+                await eviction.websocket.close(
+                    code=eviction.close_code, reason=eviction.reason
+                )
             except Exception as e:
-                log.debug(f"Error closing WebSocket ({reason}): {e}")
-            self.disconnect(websocket)
+                log.debug(f"Error closing WebSocket ({eviction.reason}): {e}")
+            self.disconnect(eviction.websocket)
 
     def _run_hourly_maintenance(self, now: float) -> None:
         """Prune security trackers and stale IPC semaphores (every ~1 hour)."""
@@ -343,7 +232,14 @@ class ConnectionManager:
             for d in self.active_connections.values()
             if d.get("user_id")
         }
-        stale_ids = [uid for uid in self.user_semaphores if uid not in active_user_ids]
+        # A held semaphore (an HTTP upload, or a transcription that outlived its
+        # socket) must survive: deleting it would hand the next request a fresh
+        # one and break the one-at-a-time guarantee.
+        stale_ids = [
+            uid
+            for uid, sem in self.user_semaphores.items()
+            if uid not in active_user_ids and not sem.locked()
+        ]
         for uid in stale_ids:
             del self.user_semaphores[uid]
         if stale_ids:
@@ -352,7 +248,7 @@ class ConnectionManager:
         log.debug("Maintenance: Security trackers cleared.")
 
     # ------------------------------------------------------------------
-    # Message handling (decomposed)
+    # Message routing
     # ------------------------------------------------------------------
 
     async def handle_message(self, websocket: WebSocket, message):
@@ -379,6 +275,10 @@ class ConnectionManager:
             try:
                 data = json.loads(message)
             except json.JSONDecodeError:
+                data = None
+            # Every client frame is a JSON object; anything else ([], "x", 42)
+            # is malformed, not a server fault, and counts toward a ban.
+            if not isinstance(data, dict):
                 log.warning(f"[{conn_id}] Protocol Violation: Malformed JSON.")
                 await self._reject(
                     websocket,
@@ -428,18 +328,55 @@ class ConnectionManager:
             log.error(f"[{conn_id}] Error in text handler: {e}")
             try:
                 await websocket.send_json(
-                    {
-                        "event": "error",
-                        "code": 1011,
-                        "error_code": ErrorCode.SERVER_ERROR,
-                        "message": "Internal server error",
-                    }
+                    error_frame(1011, ErrorCode.SERVER_ERROR, "Internal server error")
                 )
                 await websocket.close(code=1011)
             except Exception as ce:
                 log.debug(
                     f"[{conn_id}] Error closing WebSocket after handler error: {ce}"
                 )
+
+    async def _handle_binary_message(
+        self,
+        websocket: WebSocket,
+        message: bytes,
+        connection_data: Dict[str, Any],
+    ) -> None:
+        conn_id = connection_data.get("id", "????")
+        handshake_done = connection_data.get("handshake_completed", False)
+
+        if not handshake_done:
+            await self._reject(
+                websocket,
+                code=1008,
+                close_code=1008,
+                error_code=ErrorCode.HANDSHAKE_REQUIRED,
+                message="Handshake required",
+                record_violation=True,
+            )
+            return
+
+        connection_data["last_audio_received"] = time.time()
+        buffer = connection_data["buffer"]
+        # Exact cap: checking only the size before appending let one frame
+        # overshoot the limit by up to the WebSocket frame size.
+        if len(buffer) + len(message) <= MAX_BUFFER_SIZE:
+            buffer.extend(message)
+            self.transcriber.start_ready_commit(connection_data)
+        else:
+            log.warning(f"[{conn_id}] Resource Exhaustion: Buffer limit reached.")
+            await self._reject(
+                websocket,
+                code=1009,
+                close_code=1009,
+                error_code=ErrorCode.BUFFER_EXCEEDED,
+                message="Buffer limit exceeded",
+                do_disconnect=True,
+            )
+
+    # ------------------------------------------------------------------
+    # Handshake
+    # ------------------------------------------------------------------
 
     async def _handle_handshake(
         self,
@@ -463,10 +400,12 @@ class ConnectionManager:
             )
             return
 
-        token = data.get("token", "")
-        auth_type = data.get("auth_type", "api_key")
-        client_version = data.get("version", "0.0.0")
-        client_type = data.get("client", "unknown")
+        # Client-supplied fields are typed here, once: a non-string token or
+        # version used to raise deep inside auth and surface as SERVER_ERROR.
+        token = str_field(data, "token", "")
+        auth_type = str_field(data, "auth_type", "api_key")
+        client_version = str_field(data, "version", "0.0.0")
+        client_type = str_field(data, "client", "unknown")[:64]
 
         # 1. Version Validation (Hardened Gate)
         if is_lower(client_version, self.min_client_version):
@@ -501,7 +440,8 @@ class ConnectionManager:
 
         connection_data["handshake_completed"] = True
         connection_data["auth_type"] = auth_type
-        connection_data["incognito"] = data.get("incognito", False)
+        # Strict: the string "false" must not switch incognito on.
+        connection_data["incognito"] = data.get("incognito") is True
         log.info(
             f"[{conn_id}] Handshake Verified ({auth_type}) | {client_type} (v{client_version}) | Incognito: {connection_data['incognito']}"
         )
@@ -543,26 +483,21 @@ class ConnectionManager:
                     close_code=1008,
                     error_code=ErrorCode.AUTH_FAILED,
                     message="OIDC Authentication failed",
-                    record_violation=True,
+                    record_violation=rejection_counts(token),
                 )
                 return None
 
-            # Keep the stable OIDC subject as the canonical identity.
-            # Email is useful for development-time observability, but it
-            # is not authoritative enough to store as connection state.
+            # The stable OIDC subject is the identity, and the only claim
+            # logged: email is personal data the server has no need to keep.
             user_sub = payload.get("sub", "unknown")
-            user_email = payload.get("email") or payload.get("preferred_username")
             connection_data["user_id"] = user_sub
-            if user_email:
-                log.info(
-                    f"[{conn_id}] OIDC verified for sub={user_sub} email={user_email}"
-                )
-            else:
-                log.info(f"[{conn_id}] OIDC verified for sub={user_sub}")
+            log.info(f"[{conn_id}] OIDC verified for sub={user_sub}")
             return user_sub
 
-        # Fallback to static API key validation (may also try OIDC for JWTs)
-        if not await asyncio.to_thread(validate_token, token):
+        # Static API key, or a JWT sent through this door: either way the
+        # identity is the door's own (the static key, or the token's sub).
+        identity = await asyncio.to_thread(authenticate, token)
+        if identity is None:
             log.warning(f"[{conn_id}] API Key Authentication Failed.")
             await self._reject(
                 websocket,
@@ -570,50 +505,11 @@ class ConnectionManager:
                 close_code=1008,
                 error_code=ErrorCode.AUTH_FAILED,
                 message="API Key Authentication failed",
-                record_violation=True,
+                record_violation=rejection_counts(token),
             )
             return None
-        connection_data["user_id"] = "static_apiKey"
-        return "static_apiKey"
-
-    async def _handle_binary_message(
-        self,
-        websocket: WebSocket,
-        message: bytes,
-        connection_data: Dict[str, Any],
-    ) -> None:
-        conn_id = connection_data.get("id", "????")
-        handshake_done = connection_data.get("handshake_completed", False)
-
-        if not handshake_done:
-            await self._reject(
-                websocket,
-                code=1008,
-                close_code=1008,
-                error_code=ErrorCode.HANDSHAKE_REQUIRED,
-                message="Handshake required",
-                record_violation=True,
-            )
-            return
-
-        connection_data["last_audio_received"] = time.time()
-        buffer = connection_data["buffer"]
-        if len(buffer) < MAX_BUFFER_SIZE:
-            buffer.extend(message)
-        else:
-            log.warning(f"[{conn_id}] Resource Exhaustion: Buffer limit reached.")
-            await self._reject(
-                websocket,
-                code=1009,
-                close_code=1009,
-                error_code=ErrorCode.BUFFER_EXCEEDED,
-                message="Buffer limit exceeded",
-                do_disconnect=True,
-            )
-
-    # ------------------------------------------------------------------
-    # Transcription
-    # ------------------------------------------------------------------
+        connection_data["user_id"] = identity
+        return identity
 
     async def _warmup_model(self):
         """Background task to ensure model is loaded into GPU."""
@@ -625,16 +521,9 @@ class ConnectionManager:
         except Exception as e:
             log.error(f"BACKGROUND: Model warmup failed: {e}")
 
-    @staticmethod
-    def _write_wav_temp(buffer: bytearray) -> str:
-        """Write raw PCM buffer to a temporary WAV file (sync, for use with to_thread)."""
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as tmp:
-            with wave.open(tmp, "wb") as wf:
-                wf.setnchannels(1)
-                wf.setsampwidth(2)  # 16-bit
-                wf.setframerate(16000)
-                wf.writeframes(buffer)
-            return tmp.name
+    # ------------------------------------------------------------------
+    # End of an utterance
+    # ------------------------------------------------------------------
 
     async def transcribe_and_send(self, websocket: WebSocket):
         data = self.active_connections.get(websocket)
@@ -648,12 +537,7 @@ class ConnectionManager:
         if not buffer:
             log.warning(f"[{conn_id}] Transcription requested but buffer is empty.")
             await websocket.send_json(
-                {
-                    "event": "error",
-                    "code": 422,
-                    "error_code": ErrorCode.NO_AUDIO,
-                    "message": "No audio data received",
-                }
+                error_frame(422, ErrorCode.NO_AUDIO, "No audio data received")
             )
             return
 
@@ -663,28 +547,16 @@ class ConnectionManager:
         # WebSocket session by appending every retry to rejected audio.
         data["buffer"] = bytearray()
 
-        tmp_path = None
         try:
-            user_id = data.get("user_id", "anonymous")
+            data["transcribing"] = True
+            try:
+                result = await self.transcriber.transcribe(data, buffer)
+            finally:
+                data["transcribing"] = False
+                data["last_activity"] = time.time()
 
-            # Write WAV outside the GPU semaphore — this is pure IO and does
-            # not need to block other users' transcriptions.
-            tmp_path = await asyncio.to_thread(self._write_wav_temp, buffer)
-            buffer.clear()
-
-            # IPC GUARD: Per-Identity Concurrency Lock
-            # Ensures User A cannot bomb the GPU while User B remains unblocked.
-            async with self.user_semaphores[user_id]:
-                log.debug(f"[{conn_id}] IPC-LOCK ACQUIRED. Running transcription...")
-
-                # engine.transcribe() is synchronous and handles load-on-demand
-                # internally. Run in a thread to keep the WebSocket loop alive.
-                result = await asyncio.to_thread(self.engine.transcribe, tmp_path)
-
-            # 1. Backend Sanitization (Zero-Latency Security Gate)
-            # Sanitize each segment once and derive full_text from the results.
-            # This avoids a redundant second sanitization pass on the joined text
-            # and guarantees full_text is consistent with the segment texts.
+            # Sanitize each segment once and derive full_text from the results,
+            # so the text always matches its segments.
             safe_segments = sanitized_segments(result)
             full_text = " ".join(seg["text"] for seg in safe_segments)
 
@@ -707,18 +579,10 @@ class ConnectionManager:
         except Exception as e:
             log.error(f"[{conn_id}] Transcription failed: {e}")
             await websocket.send_json(
-                {
-                    "event": "error",
-                    "code": 1011,
-                    "error_code": ErrorCode.TRANSCRIPTION_FAILED,
-                    "message": "Transcription failed",
-                }
+                error_frame(
+                    1011, ErrorCode.TRANSCRIPTION_FAILED, "Transcription failed"
+                )
             )
         finally:
             # Clear the detached PCM allocation even if WAV creation failed.
             buffer.clear()
-            if tmp_path and os.path.exists(tmp_path):
-                try:
-                    os.unlink(tmp_path)
-                except Exception as e:
-                    log.debug(f"[{conn_id}] Failed to delete temp file {tmp_path}: {e}")

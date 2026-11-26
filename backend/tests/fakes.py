@@ -17,7 +17,12 @@ import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 
-from engine.base_engine import BaseEngine, SegmentResult, TranscriptionResult
+from engine.base_engine import (
+    BaseEngine,
+    EngineStream,
+    SegmentResult,
+    TranscriptionResult,
+)
 
 API_KEY = "e2e-static-api-key"
 
@@ -101,6 +106,48 @@ class FakeEngine(BaseEngine):
     def unload(self) -> None:
         self.unloads += 1
         self.loaded = False
+
+
+class FakeStream(EngineStream):
+    """Commits every `every` bytes; records what it saw and when."""
+
+    def __init__(self, engine: "StreamingFakeEngine"):
+        self.engine = engine
+        self.commits: list[int] = []  # recording length at each commit
+
+    def has_ready_work(self, pcm_bytes: int) -> bool:
+        return pcm_bytes >= (len(self.commits) + 1) * self.engine.every
+
+    def commit(self, pcm: bytes) -> None:
+        if self.engine.fail_commits:
+            raise RuntimeError("sidecar hiccup")
+        self.commits.append(len(pcm))
+        self.engine.committed.set()
+
+    def finish(self, pcm: bytes) -> TranscriptionResult:
+        self.engine.finished.append((list(self.commits), pcm))
+        text = f"{len(pcm)} bytes streamed"
+        return TranscriptionResult(
+            text=text,
+            segments=[SegmentResult(start=0.0, end=1.0, text=text)],
+            language="en",
+            processing_time=0.05,
+        )
+
+
+class StreamingFakeEngine(FakeEngine):
+    """A FakeEngine that also offers EngineStream; transcribe() stays the
+    batch fallback."""
+
+    def __init__(self, every: int, fail_commits: bool = False):
+        super().__init__()
+        self.every = every
+        self.fail_commits = fail_commits
+        self.committed = threading.Event()
+        self.finished: list[tuple[list[int], bytes]] = []
+
+    def open_stream(self) -> FakeStream:
+        return FakeStream(self)
 
 
 class FakeClock:
@@ -195,6 +242,10 @@ class FakeResponse:
         self._body = body
         self.status_code = status
 
+    @property
+    def is_redirect(self) -> bool:
+        return 300 <= self.status_code < 400
+
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
             raise RuntimeError(f"HTTP {self.status_code}")
@@ -219,8 +270,11 @@ class FakeIdP:
     jwks_status: int = 200
     fetched: list[str] = field(default_factory=list)
 
-    def get(self, url: str, timeout: float | None = None) -> FakeResponse:
+    def get(
+        self, url: str, timeout: float | None = None, allow_redirects: bool = True
+    ) -> FakeResponse:
         assert timeout, "IdP requests must carry a timeout"
+        assert not allow_redirects, "IdP redirects would bypass the same-origin check"
         self.fetched.append(url)
         if url.endswith("/.well-known/openid-configuration"):
             return FakeResponse(self.discovery, self.discovery_status)
@@ -259,7 +313,7 @@ def install_idp(
     monkeypatch.setattr(oidc, "OIDC_CLIENT_ID", client_id)
     monkeypatch.setattr(oidc, "requests", SimpleNamespace(get=idp.get))
     monkeypatch.setattr(oidc, "time", clock)
-    monkeypatch.setattr(oidc, "_last_jwks_refetch", 0.0)
+    monkeypatch.setattr(oidc, "_last_jwks_refetch", float("-inf"))
     clear_oidc_caches()
     return clock
 
@@ -270,6 +324,7 @@ def clear_oidc_caches() -> None:
     with oidc._cache_lock:
         oidc._oidc_config_cache.clear()
         oidc._jwks_cache.clear()
+        oidc._last_fetch_failure = float("-inf")
 
 
 def configure_server(monkeypatch: Any, engine: FakeEngine) -> None:
@@ -279,7 +334,7 @@ def configure_server(monkeypatch: Any, engine: FakeEngine) -> None:
     IdP configured on the host; tests that need OIDC install a FakeIdP.
     """
     import api_server
-    from protocol import websocket_handler
+    from protocol import utterance, websocket_handler
     from security import governance
 
     monkeypatch.setenv("WHISPER_DOC_API_KEY", API_KEY)
@@ -291,7 +346,7 @@ def configure_server(monkeypatch: Any, engine: FakeEngine) -> None:
     monkeypatch.setattr(api_server, "SEC_CLIENT_VERSION", "3.1.0")
     monkeypatch.setattr(websocket_handler, "MAX_CONNECTIONS", 10)
     monkeypatch.setattr(websocket_handler, "MAX_BUFFER_SIZE", 9_600_000)
-    monkeypatch.setattr(websocket_handler, "SANITIZE_TRANSCRIPTS", True)
+    monkeypatch.setattr(utterance, "SANITIZE_TRANSCRIPTS", True)
     monkeypatch.setattr(governance, "BAN_FAILURE_WINDOW_SECONDS", 60)
     monkeypatch.setattr(governance, "BAN_DURATION_SECONDS", 300)
     monkeypatch.setattr(governance, "FLOOD_ATTEMPT_THRESHOLD", 1000)

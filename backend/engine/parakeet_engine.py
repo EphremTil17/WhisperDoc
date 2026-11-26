@@ -20,16 +20,37 @@ from urllib.parse import urlparse
 
 import requests
 
-from engine.base_engine import BaseEngine, SegmentResult, TranscriptionResult
+from engine.base_engine import (
+    BaseEngine,
+    EngineStream,
+    SegmentResult,
+    TranscriptionResult,
+)
 from engine.silence_chunker import (
     PCM_SAMPLE_WIDTH_BYTES,
+    ChunkPolicy,
     ChunkWindow,
-    plan_silence_aware_chunks,
+    IncrementalChunkPlanner,
+    split_point,
+    voiced_seconds,
+    whole_samples,
 )
 from logging_config import log
 
 _SAMPLE_RATE = 16000
 _CHUNK_OVERLAP_SECONDS = 0.8
+# A window at least this long that comes back with fewer words per second of
+# speech (voiced audio) than this is sent again as two halves. Parakeet
+# occasionally collapses a long window into nothing or one invented sentence
+# while both halves transcribe correctly (docs/benchmarks/local_engines.md);
+# speech runs 2-3 words/s. Counting voiced seconds, not the window's length,
+# keeps a window that is mostly a pause from being resent after release.
+_COLLAPSE_MIN_WINDOW_SECONDS = 15.0
+_COLLAPSE_MIN_VOICED_SECONDS = 5.0
+_COLLAPSE_WORDS_PER_SECOND = 0.5
+# The halves split at a pause or the quietest 0.1 s within this of the middle,
+# so a word is not cut where the two decodes would disagree on it.
+_HALVES_SPLIT_SEARCH_SECONDS = 3.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,71 +333,107 @@ class ParakeetEngine(BaseEngine):
             text=" ".join(word.text for word, _, _ in owned),
         )
 
-    def transcribe(self, audio_path: str) -> TranscriptionResult:
+    def _chunk_policy(self) -> ChunkPolicy:
+        return ChunkPolicy.create(
+            sample_rate=_SAMPLE_RATE,
+            max_audio_seconds=self._max_audio_seconds,
+            overlap_seconds=min(_CHUNK_OVERLAP_SECONDS, self._max_audio_seconds / 10),
+        )
+
+    def _ensure_ready(self) -> None:
         if not self.is_loaded():
             self.warmup()
 
-        path = Path(audio_path)
-        pcm, duration = self._read_wav(path)
-        windows = plan_silence_aware_chunks(
-            pcm,
-            sample_rate=_SAMPLE_RATE,
-            max_audio_seconds=self._max_audio_seconds,
-            overlap_seconds=min(
-                _CHUNK_OVERLAP_SECONDS,
-                self._max_audio_seconds / 10,
-            ),
+    def _transcribe_window(
+        self,
+        pcm: bytes,
+        window: ChunkWindow,
+        index: int,
+        *,
+        chunked: bool,
+        total_samples: int,
+    ) -> SegmentResult | None:
+        """One sidecar request; the segment of the recording it owns, if any."""
+        chunk_pcm = pcm[
+            window.audio_start_sample * PCM_SAMPLE_WIDTH_BYTES : window.audio_end_sample
+            * PCM_SAMPLE_WIDTH_BYTES
+        ]
+        transcript = self._post_wav(
+            self._pcm_wav(chunk_pcm),
+            f"whisperdoc-chunk-{index:03d}.wav",
+            require_words=chunked,
         )
-        is_chunked = len(windows) > 1
-        if is_chunked:
-            silence_cuts = sum(window.cut_at_silence for window in windows[:-1])
-            log.info(
-                "ParakeetEngine: split {:.1f}s input into {} bounded chunks "
-                "({} silence-aware cuts)",
-                duration,
-                len(windows),
-                silence_cuts,
-            )
-
-        started = time.perf_counter()
-        segment_results: list[SegmentResult] = []
-        transcript_parts: list[str] = []
-        for index, window in enumerate(windows, start=1):
-            chunk_pcm = pcm[
-                window.audio_start_sample
-                * PCM_SAMPLE_WIDTH_BYTES : window.audio_end_sample
-                * PCM_SAMPLE_WIDTH_BYTES
-            ]
-            transcript = self._post_wav(
-                self._pcm_wav(chunk_pcm),
-                f"whisperdoc-chunk-{index:03d}.wav",
-                require_words=is_chunked,
-            )
-
-            if not is_chunked:
-                transcript_parts.append(transcript.text)
-                segment_results.append(
-                    SegmentResult(start=0.0, end=duration, text=transcript.text)
+        if self._looks_collapsed(transcript, chunk_pcm):
+            halves = self._transcribe_halves(chunk_pcm, index)
+            if len(halves.words) > len(transcript.text.split()):
+                log.warning(
+                    "ParakeetEngine: a {:.1f}s window returned {} words; its two "
+                    "halves returned {}, which replace it",
+                    len(chunk_pcm) / PCM_SAMPLE_WIDTH_BYTES / _SAMPLE_RATE,
+                    len(transcript.text.split()),
+                    len(halves.words),
                 )
-                continue
-
-            segment = self._owned_segment(
-                window,
-                transcript.words,
-                total_samples=len(pcm) // PCM_SAMPLE_WIDTH_BYTES,
+                transcript = halves
+        if not chunked:
+            # A single request owns the whole recording, empty text included.
+            return SegmentResult(
+                start=0.0, end=total_samples / _SAMPLE_RATE, text=transcript.text
             )
-            if segment is not None:
-                transcript_parts.append(segment.text)
-                segment_results.append(segment)
-
-        processing_time = time.perf_counter() - started
-        text = " ".join(transcript_parts)
-        return TranscriptionResult(
-            text=text,
-            segments=segment_results,
-            language="en",
-            processing_time=processing_time,
+        return self._owned_segment(
+            window, transcript.words, total_samples=total_samples
         )
+
+    @staticmethod
+    def _looks_collapsed(transcript: _SidecarTranscript, pcm: bytes) -> bool:
+        seconds = len(pcm) / PCM_SAMPLE_WIDTH_BYTES / _SAMPLE_RATE
+        if seconds < _COLLAPSE_MIN_WINDOW_SECONDS:
+            return False
+        voiced = voiced_seconds(pcm, sample_rate=_SAMPLE_RATE)
+        return (
+            voiced >= _COLLAPSE_MIN_VOICED_SECONDS
+            and len(transcript.text.split()) < voiced * _COLLAPSE_WORDS_PER_SECOND
+        )
+
+    def _transcribe_halves(self, pcm: bytes, index: int) -> _SidecarTranscript:
+        """pcm sent again as two overlapping halves, words merged on pcm's
+        timeline; each word comes from the half that holds its midpoint. The
+        split is a pause (or the quietest moment) near the middle."""
+        middle = split_point(
+            pcm,
+            around=len(pcm) // PCM_SAMPLE_WIDTH_BYTES // 2,
+            radius=round(_SAMPLE_RATE * _HALVES_SPLIT_SEARCH_SECONDS),
+            sample_rate=_SAMPLE_RATE,
+        )
+        overlap = round(_SAMPLE_RATE * _CHUNK_OVERLAP_SECONDS)
+        second_start = middle - overlap
+        first = self._post_wav(
+            self._pcm_wav(pcm[: (middle + overlap) * PCM_SAMPLE_WIDTH_BYTES]),
+            f"whisperdoc-chunk-{index:03d}a.wav",
+            require_words=True,
+        )
+        second = self._post_wav(
+            self._pcm_wav(pcm[second_start * PCM_SAMPLE_WIDTH_BYTES :]),
+            f"whisperdoc-chunk-{index:03d}b.wav",
+            require_words=True,
+        )
+        split = middle / _SAMPLE_RATE
+        offset = second_start / _SAMPLE_RATE
+        words = [w for w in first.words if (w.start + w.end) / 2 < split] + [
+            _TimedWord(w.text, w.start + offset, w.end + offset)
+            for w in second.words
+            if (w.start + w.end) / 2 + offset >= split
+        ]
+        return _SidecarTranscript(
+            text=" ".join(word.text for word in words), words=tuple(words)
+        )
+
+    def open_stream(self) -> ParakeetStream:
+        return ParakeetStream(self)
+
+    def transcribe(self, audio_path: str) -> TranscriptionResult:
+        self._ensure_ready()
+        pcm, _ = self._read_wav(Path(audio_path))
+        return ParakeetStream(self).finish(pcm)
 
     def warmup(self) -> None:
         with self._state_lock:
@@ -405,3 +462,68 @@ class ParakeetEngine(BaseEngine):
         with self._state_lock:
             self._ready = False
         log.info("ParakeetEngine: detached from externally managed sidecar")
+
+
+class ParakeetStream(EngineStream):
+    """One utterance sent to the sidecar window by window as it is recorded.
+
+    The windows are exactly the batch plan's (IncrementalChunkPlanner), so the
+    transcript equals ParakeetEngine.transcribe() of the finished recording;
+    after end-of-stream only the windows not yet fixed are left to decode.
+    """
+
+    def __init__(self, engine: ParakeetEngine):
+        self._engine = engine
+        self._planner = IncrementalChunkPlanner(engine._chunk_policy())
+        self._windows: list[ChunkWindow] = []
+        self._segments: list[SegmentResult] = []
+        self._elapsed = 0.0
+
+    def has_ready_work(self, pcm_bytes: int) -> bool:
+        return pcm_bytes // PCM_SAMPLE_WIDTH_BYTES > self._planner.needs_samples
+
+    def commit(self, pcm: bytes) -> None:
+        pcm = whole_samples(pcm)
+        windows = self._planner.ready(pcm)
+        if windows:
+            self._engine._ensure_ready()
+        for window in windows:
+            self._run(pcm, window, chunked=True)
+
+    def finish(self, pcm: bytes) -> TranscriptionResult:
+        self._engine._ensure_ready()
+        pcm = whole_samples(pcm)
+        remaining = self._planner.finish(pcm)
+        chunked = bool(self._windows) or len(remaining) > 1
+        if chunked:
+            windows = [*self._windows, *remaining]
+            log.info(
+                "ParakeetEngine: split {:.1f}s input into {} bounded chunks "
+                "({} silence-aware cuts, {} sent before end-of-stream)",
+                len(pcm) / PCM_SAMPLE_WIDTH_BYTES / _SAMPLE_RATE,
+                len(windows),
+                sum(window.cut_at_silence for window in windows[:-1]),
+                len(self._windows),
+            )
+        for window in remaining:
+            self._run(pcm, window, chunked=chunked)
+        return TranscriptionResult(
+            text=" ".join(segment.text for segment in self._segments),
+            segments=list(self._segments),
+            language="en",
+            processing_time=self._elapsed,
+        )
+
+    def _run(self, pcm: bytes, window: ChunkWindow, *, chunked: bool) -> None:
+        self._windows.append(window)
+        started = time.perf_counter()
+        segment = self._engine._transcribe_window(
+            pcm,
+            window,
+            len(self._windows),
+            chunked=chunked,
+            total_samples=len(pcm) // PCM_SAMPLE_WIDTH_BYTES,
+        )
+        self._elapsed += time.perf_counter() - started
+        if segment is not None:
+            self._segments.append(segment)

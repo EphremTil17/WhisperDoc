@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
-from protocol import websocket_handler
+from protocol import eviction, websocket_handler
 from protocol.websocket_handler import ConnectionManager
 from security import governance
 from tests.fakes import API_KEY, FakeClock, FakeEngine, FakeSocket
@@ -26,11 +26,9 @@ def clock(monkeypatch):
     clock = FakeClock()
     monkeypatch.setattr(websocket_handler, "time", clock)
     monkeypatch.setattr(governance, "time", clock)
-    monkeypatch.setattr(
-        websocket_handler, "HANDSHAKE_TIMEOUT_SECONDS", HANDSHAKE_TIMEOUT
-    )
-    monkeypatch.setattr(websocket_handler, "IDLE_TIMEOUT_SECONDS", IDLE_TIMEOUT)
-    monkeypatch.setattr(websocket_handler, "NO_AUDIO_GRACE_SECONDS", NO_AUDIO_GRACE)
+    monkeypatch.setattr(eviction, "HANDSHAKE_TIMEOUT_SECONDS", HANDSHAKE_TIMEOUT)
+    monkeypatch.setattr(eviction, "IDLE_TIMEOUT_SECONDS", IDLE_TIMEOUT)
+    monkeypatch.setattr(eviction, "NO_AUDIO_GRACE_SECONDS", NO_AUDIO_GRACE)
     monkeypatch.setattr(websocket_handler, "MAX_CONNECTIONS", 10)
     monkeypatch.setattr(governance, "BAN_FAILURE_THRESHOLD", 2)
     monkeypatch.setattr(governance, "BAN_FAILURE_WINDOW_SECONDS", 60)
@@ -112,6 +110,31 @@ async def test_silent_authenticated_socket_is_closed_for_inactivity(manager, clo
     await sweep(manager, clock)
     assert ws.closed == (4000, "Inactivity timeout")
     assert manager.active_connections == {}
+
+
+async def test_a_session_busy_transcribing_is_not_closed_as_idle(manager, clock):
+    """A long CPU transcription sends nothing while it runs: work in progress,
+    not an idle slot. Once it is done the idle timer applies again."""
+    ws = await connect(manager)
+    await manager.handle_message(ws, b"\x00\x00")
+    manager.active_connections[ws]["transcribing"] = True
+
+    clock.advance(IDLE_TIMEOUT + 60)
+    await sweep(manager, clock)
+    assert ws.closed is None
+
+    manager.active_connections[ws]["transcribing"] = False
+    await sweep(manager, clock)
+    assert ws.closed == (4000, "Inactivity timeout")
+
+
+@pytest.mark.parametrize(
+    ("value", "incognito"),
+    [(True, True), (False, False), ("true", False), ("false", False), (1, False)],
+)
+async def test_only_json_true_turns_incognito_on(manager, value, incognito):
+    ws = await connect(manager, incognito=value)
+    assert manager.active_connections[ws]["incognito"] is incognito
 
 
 async def test_inactivity_close_is_not_a_protocol_violation(manager, clock):
@@ -329,3 +352,18 @@ async def test_hourly_maintenance_prunes_departed_users_and_expired_bans(
     clock.advance(3600)
     manager._run_hourly_maintenance(clock.now)
     assert "ghost" in manager.user_semaphores
+
+
+async def test_hourly_maintenance_keeps_a_lock_still_held(manager, clock):
+    """A departed user's transcription may still be running: deleting its lock
+    would let that identity's next transcription run alongside it."""
+    held = manager.user_semaphores["still-transcribing"]
+    await held.acquire()
+    manager.user_semaphores["gone"]
+
+    clock.advance(3601)
+    manager._run_hourly_maintenance(clock.now)
+
+    assert "still-transcribing" in manager.user_semaphores
+    assert "gone" not in manager.user_semaphores
+    held.release()
