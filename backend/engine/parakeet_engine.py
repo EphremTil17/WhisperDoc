@@ -488,6 +488,8 @@ class ParakeetStream(EngineStream):
         if windows:
             self._engine._ensure_ready()
         for window in windows:
+            if self._abandoned:
+                return
             self._run(pcm, window, chunked=True)
 
     def finish(self, pcm: bytes) -> TranscriptionResult:

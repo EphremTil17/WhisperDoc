@@ -7,6 +7,7 @@ and binary frames in, JSON frames and close codes out.
 """
 
 import os
+import time
 
 import pytest
 from fastapi import WebSocketDisconnect
@@ -439,6 +440,21 @@ def test_failed_early_commit_falls_back_to_the_batch_path(streaming_server):
     assert frame["text"] == "600 bytes", "the whole utterance, transcribed in batch"
     assert engine.finished == []
     assert [len(h.pcm) for h in engine.heard] == [600]
+
+
+def test_leaving_mid_dictation_abandons_the_stream(streaming_server):
+    engine, server = streaming_server(every=100)
+    with server:
+        with server.websocket_connect("/ws") as ws:
+            connect_and_authenticate(ws)
+            ws.send_bytes(pcm(100))
+            assert engine.committed.wait(5)
+        deadline = time.monotonic() + 5
+        while not engine.streams[0]._abandoned and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    assert engine.streams[0]._abandoned, "no further windows for a closed connection"
+    assert engine.finished == []
 
 
 def test_one_frame_cannot_overshoot_the_buffer_limit(client, monkeypatch, engine):

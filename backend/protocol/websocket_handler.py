@@ -154,8 +154,9 @@ class ConnectionManager:
 
     def disconnect(self, websocket: WebSocket):
         if websocket in self.active_connections:
-            conn_id = self.active_connections[websocket].get("id", "????")
-            del self.active_connections[websocket]
+            data = self.active_connections.pop(websocket)
+            conn_id = data.get("id", "????")
+            self.transcriber.abandon(data)
             log.info(
                 f"[{conn_id}] WebSocket client disconnected: {describe_client(websocket)}"
             )

@@ -145,9 +145,11 @@ class StreamingFakeEngine(FakeEngine):
         self.fail_commits = fail_commits
         self.committed = threading.Event()
         self.finished: list[tuple[list[int], bytes]] = []
+        self.streams: list[FakeStream] = []
 
     def open_stream(self) -> FakeStream:
-        return FakeStream(self)
+        self.streams.append(FakeStream(self))
+        return self.streams[-1]
 
 
 class FakeClock:

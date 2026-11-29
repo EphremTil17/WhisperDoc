@@ -306,6 +306,32 @@ def test_stream_transcript_equals_batch_transcript(mocked_transport, tmp_path, s
     assert streamed.segments == batch.segments
 
 
+def test_an_abandoned_stream_stops_before_its_next_window(mocked_transport):
+    """A client that leaves mid-dictation stops a commit that has several
+    windows ready (a CPU server that fell behind) after the one in progress."""
+    _, post = mocked_transport
+    engine = ParakeetEngine(
+        "http://parakeet:8080",
+        warmup_seconds=0.01,
+        startup_timeout_seconds=0.01,
+        max_audio_seconds=30,
+    )
+    stream = engine.open_stream()
+    sidecar = _ToneSidecar()
+
+    def leave_during_first_window(*args, **kwargs):
+        stream.abandon()
+        return sidecar(*args, **kwargs)
+
+    post.side_effect = leave_during_first_window
+    pcm = _spoken(95, 0)
+    sent_before = post.call_count
+
+    stream.commit(pcm)  # 95 s at once: at least two windows are ready
+
+    assert post.call_count - sent_before == 1
+
+
 class _CollapsingSidecar(_ToneSidecar):
     """The tone sidecar, except that any upload of 20 s or more comes back
     empty: the long-window collapse seen on real parakeet.cpp (its 28-60 s

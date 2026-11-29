@@ -73,6 +73,14 @@ class Transcriber:
                 self._commit(data, stream, bytes(data["buffer"]))
             )
 
+    @staticmethod
+    def abandon(data: dict[str, Any]) -> None:
+        """The connection closed mid-utterance: its stream decodes no further
+        windows, so a CPU server that fell behind isn't kept busy for nobody."""
+        stream = data.get("stream")
+        if stream is not None:
+            stream.abandon()
+
     async def transcribe(
         self, data: dict[str, Any], buffer: bytearray
     ) -> TranscriptionResult:

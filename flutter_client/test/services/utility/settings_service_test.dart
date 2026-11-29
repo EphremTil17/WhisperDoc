@@ -27,7 +27,7 @@ void main() {
       PackageInfo.setMockInitialValues(
         appName: 'WhisperDoc',
         packageName: 'com.whisperdoc',
-        version: '3.3.0',
+        version: '3.4.0',
         buildNumber: '1',
         buildSignature: '',
       );
@@ -425,7 +425,7 @@ void main() {
       PackageInfo.setMockInitialValues(
         appName: 'WhisperDoc',
         packageName: 'com.whisperdoc',
-        version: '3.3.0',
+        version: '3.4.0',
         buildNumber: '1',
         buildSignature: '',
       );

@@ -1,5 +1,42 @@
 # WhisperDoc Technical Changelog
 
+## [3.4.0] - 2026-11-28
+### Streaming Transcription
+- **`EngineStream`**: Engines may offer `open_stream()`; `utterance.py` commits each ready part in the background as frames arrive, one at a time per connection under the user's lock, with the whole-utterance path as the fallback.
+- **`ParakeetStream`**: Fixed 30 s windows with 0.8 s overlap and timestamp ownership of each word. 95 s release-to-text 0.80 → 0.25 s with the identical transcript.
+- **Halves Guard**: A window of 15 s or more returning under 0.5 words per voiced second is re-sent as two halves split at a pause; 3-minute test dictations 5.15% → 2.08% WER.
+- **`WhisperStream`**: Windows of at most 28 s cut at pauses (or the quietest 0.1 s), each prompted with the text so far. TED 3.50% → 2.79% WER, 0.26–0.64 s median after release instead of 1–17 s.
+- **`IncrementalChunkPlanner`**: Proven on 40 random recordings fed in random pieces to yield exactly the batch plan.
+
+### CPU and GPU
+- **Parakeet on the CPU**: parakeet.cpp's CPU image (`cpu_runtime_image`) with the 8-bit model; a new CPU install defaults to it. 1.7 s per 28 s of speech on an i7-14700K, 4.2 s on a 4-core laptop, GPU-level accuracy.
+- **Whisper on the CPU**: `small.en` with beam 1 when an install moves to the CPU; a compute type the device can't run falls back to the fastest it supports.
+- **`int8_float16` Default**: float16's WER within noise, 1.1 GB less GPU memory, ~7% faster.
+- **parakeet.cpp v0.6.1**: ~15% faster per request (short clip p50 58 → 50 ms).
+- **GPU Floor**: RTX 20 series or newer (compute capability 7.5) on driver 580+. `setup.sh` refuses older or undescribable GPUs and runs on the CPU.
+
+### Images
+- **Parakeet API**: 634 MB → 246 MB with a 3.4 MB audio-only static ffmpeg; runs as uid 10001.
+- **Whisper API**: 5.23 GB → 2.57 GB without cuDNN (never loaded by CTranslate2 4.9's transcription path); runs as uid 10001 with no capabilities after `whisper_entrypoint.sh` hands it the model cache.
+
+### Security Hardening
+- **Bans**: Tracked per IPv6 /64, doubling per repeat within a day up to `BAN_MAX_SECONDS` (24 h). A JWT rejected while the IdP is unreachable doesn't count (`rejection_counts`).
+- **Uploads Opt-In**: `POST /transcribe` answers 404 before authentication unless `ENABLE_FILE_UPLOADS=true` (`./setup.sh --uploads`); when on, it shares the WebSocket's bans. ffmpeg reads only local files.
+- **Handshake Types**: Non-object JSON frames are `MALFORMED_JSON` (a ban violation) instead of a repeatable 1011; non-string `token`/`version` fail normally; `incognito` is on only for JSON `true`.
+- **OIDC**: Failed discovery or JWKS fetches fail fast for 30 s; an unknown `kid` replaces cached keys only after a successful download; redirects aren't followed.
+- **Sanitizer**: Strips bidi marks (U+061C too), the BOM and tag characters; line and paragraph separators become spaces.
+- **Sessions**: A session busy transcribing is never evicted as idle, a held per-user lock survives the hourly cleanup, `MAX_BUFFER_SIZE` is exact, and connection ids are random.
+- **Abandoned Streams**: A client that disconnects mid-dictation stops its stream before the next window (`EngineStream.abandon()`), so a CPU server that fell behind isn't kept decoding for nobody.
+
+### Clients
+- **Default Hotkey**: Alt+Q, matching the demo. Installs that never changed the shortcut move to it.
+- **Terminal Client**: Only a `transcription` frame is pasted.
+
+### Tooling
+- **Refactor**: `websocket_handler.py` split into `messages.py`, `utterance.py` and `eviction.py`, behaviour unchanged.
+- **Docs**: `docs/protocol.md` (the wire contract), `docs/benchmarks/local_engines.md` (model choice, chunking, CPU engines, images), a self-hosted server section in the README, and a rewritten Flutter client guide.
+- **Tests**: 403 backend and 716 Flutter tests.
+
 ## [3.3.0] - 2026-11-23
 ### OpenRouter Source
 - **Three Sources**: `TranscriptionSource` (server, Groq, OpenRouter) replaces the Groq/server mode flag. A segmented `SourceSelector` heads Account and replaces **Switch service**; the saved choice carries over.

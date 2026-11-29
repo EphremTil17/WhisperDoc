@@ -260,3 +260,19 @@ This document serves as the project's living ledger of architectural corrections
 - **The Mistake / Issue**: Three tooltips inside one merged semantics node left two tooltip bubbles without a parent. Windows rejected every accessibility update that touched them and logged "Failed to update ui::AXTree … will not be in the tree", so a screen reader read a stale screen. Every widget test passed.
 - **The Root Cause**: Flutter's test binding accepts any semantics update; only the Windows embedder checks that each new node has a parent in the same update. The failure existed only where no test looked.
 - **The Core Corrective Rule**: When a platform layer enforces rules the framework does not, model those rules in a test seam (here `AccessibilityTreeBinding`) and prove the test fails on the broken code before trusting it passes on the fix. Give each tooltip its own semantics container.
+
+---
+
+## 33. A Safety Check That Fails Open
+
+- **The Mistake / Issue**: `setup.sh` refused GPUs below compute capability 7.5, but a driver too old to answer the `compute_cap` query (or one printing `[N/A]`) produced an empty value, the comparison never fired, and the server was set up on a GPU parakeet.cpp's CUDA 13 image could not run, ending in a crash loop.
+- **The Root Cause**: The check only rejected values it could read and compare. An unreadable value fell through to "supported".
+- **The Core Corrective Rule**: A gate must validate its input before comparing it: anything it cannot parse is a refusal with the reason, never a pass. Test the gate with missing, malformed and out-of-range answers, not just the good and the bad.
+
+---
+
+## 34. Dropping a Cache Before Its Replacement Arrives
+
+- **The Mistake / Issue**: A token with an unknown signing key id cleared the cached JWKS and then refetched it. With the identity provider down, the refetch failed, so one forged token threw away keys that still verified every real user.
+- **The Root Cause**: Invalidation and refresh were two steps, and the failure path between them left the cache empty.
+- **The Core Corrective Rule**: Replace cached data only with a successful result; on failure keep what you had and back off. The test for this ran against a module copy patched at the wrong seam and reached the real identity provider: patch the I/O boundary itself, on the module as shipped.

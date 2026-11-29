@@ -126,6 +126,15 @@ class EngineStream(abc.ABC):
     prompt-chained windows, measured more accurate on long speech).
     """
 
+    _abandoned = False
+
+    def abandon(self) -> None:
+        """The client left before end-of-stream: a running commit() stops
+        before its next window. Called on the event loop while commit() may be
+        running in a worker thread, so it only sets a flag; the window being
+        decoded finishes and releases the user's lock as usual."""
+        self._abandoned = True
+
     @abc.abstractmethod
     def has_ready_work(self, pcm_bytes: int) -> bool:
         """Cheap check, on the event loop: would commit() do anything for a

@@ -34,13 +34,13 @@ class AppConstants {
   static const Duration serverTranscriptTimeout = Duration(minutes: 2);
 
   // === Hotkey Defaults ===
-  static const String defaultHotkeyDisplay = 'Ctrl+Alt+E';
+  static const String defaultHotkeyDisplay = 'Alt+Q';
 
-  /// MOD_CONTROL (2) | MOD_ALT (1) = 3
-  static const int defaultHotkeyModifiers = 3;
+  /// MOD_ALT (1)
+  static const int defaultHotkeyModifiers = 1;
 
-  /// Virtual key code for 'E' (0x45)
-  static const int defaultHotkeyVKey = 0x45;
+  /// Virtual key code for 'Q' (0x51)
+  static const int defaultHotkeyVKey = 0x51;
 
   // === Recording & History ===
   /// Transcription entries kept (and shown); older rows are pruned on save.

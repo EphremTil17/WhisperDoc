@@ -204,6 +204,22 @@ class TestWhisperStream:
         assert result.text == "part1"
         assert result.segments == [SegmentResult(start=0.5, end=8.5, text="part1")]
 
+    def test_an_abandoned_stream_stops_before_its_next_window(self, mock_whisper_model):
+        engine = _build_engine(mock_whisper_model)
+        stream = engine.open_stream()
+
+        class _LeavingModel(_EchoModel):
+            def transcribe(self, audio, initial_prompt=None, **kwargs):
+                stream.abandon()  # the client leaves during the first window
+                return super().transcribe(audio, initial_prompt, **kwargs)
+
+        model = _LeavingModel()
+        engine._model_manager.model = model
+
+        stream.commit(_spoken_pcm(100))  # several 28 s windows are ready
+
+        assert len(model.calls) == 1
+
     def test_long_dictation_is_decoded_while_recording_with_chained_prompts(
         self, mock_whisper_model
     ):

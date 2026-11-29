@@ -170,6 +170,8 @@ class WhisperStream(EngineStream):
     def commit(self, pcm: bytes) -> None:
         pcm = whole_samples(pcm)
         for window in self._planner.ready(pcm):
+            if self._abandoned:
+                return
             self._run(pcm, window)
 
     def finish(self, pcm: bytes) -> TranscriptionResult:
