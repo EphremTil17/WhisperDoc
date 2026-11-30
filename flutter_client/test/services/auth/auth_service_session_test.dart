@@ -8,6 +8,8 @@ import 'package:flutter_client/services/auth/oidc_manager.dart';
 import 'package:flutter_client/services/auth/session_manager.dart';
 import 'package:flutter_client/services/utility/logging_service.dart';
 
+import '../../fakes/in_memory_vault.dart';
+
 class _MockOidcManager extends Mock implements OidcManager {}
 
 class _MockSessionManager extends Mock implements SessionManager {}
@@ -84,6 +86,19 @@ void main() {
       expect(refreshed, isFalse);
       expect(auth.isAuthenticated, isTrue);
       verifyNever(() => session.clearSession());
+    });
+
+    test('keeps the stored tokens when the vault cannot be read', () async {
+      final vault = InMemoryVault()..entries['oidc_refresh_token'] = 'refresh';
+      final withVault = AuthService(
+        oidc: oidc,
+        session: SessionManager(vault: vault),
+      );
+      vault.unreadable = true;
+
+      expect(await withVault.silentRefresh(), isFalse);
+      expect(vault.entries, {'oidc_refresh_token': 'refresh'});
+      verifyNever(() => oidc.discover());
     });
 
     test('signs out when the provider rejects the refresh token', () async {

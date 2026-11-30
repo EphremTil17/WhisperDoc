@@ -230,6 +230,16 @@ void main() {
       expect(service.status, UpdateStatus.advisory);
     });
 
+    test('a newer server never offers an older release', () async {
+      serverReports(server: '3.4.0');
+
+      final service = await start(github('v3.0.0'));
+
+      expect(service.status, UpdateStatus.advisory);
+      expect(service.latestVersion, isNull);
+      expect(service.latestDownloadUrl, isNull);
+    });
+
     test('a newer server version advises an update', () async {
       serverReports(server: '3.10.0');
 

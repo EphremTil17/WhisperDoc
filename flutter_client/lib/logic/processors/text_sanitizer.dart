@@ -31,6 +31,11 @@ class TextSanitizer {
     r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]',
   );
 
+  static final RegExp _whitespaceRuns = RegExp(r'\s+');
+
+  /// Longest [summarize] result, in code points, before its ellipsis.
+  static const int maxSummaryLength = 160;
+
   /// Strips ANSI escapes, control characters and bidi controls from [text],
   /// then trims.
   static String sanitize(String text) => text
@@ -38,4 +43,16 @@ class TextSanitizer {
       .replaceAll(_controlCharRegex, '')
       .replaceAll(_bidiControlRegex, '')
       .trim();
+
+  /// Wording from a server or provider, made safe to show in a message:
+  /// [sanitize]d, on one line, and cut to [maxSummaryLength] code points
+  /// (by code point, so an emoji is never cut in half). Empty stays empty.
+  static String summarize(String text) {
+    final line = sanitize(text).replaceAll(_whitespaceRuns, ' ');
+    final runes = line.runes;
+
+    return runes.length > maxSummaryLength
+        ? '${String.fromCharCodes(runes.take(maxSummaryLength))}…'
+        : line;
+  }
 }

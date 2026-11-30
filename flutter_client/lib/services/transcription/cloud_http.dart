@@ -24,6 +24,14 @@ class CloudHttp {
 
   final http.Client _client;
 
+  /// [base] plus the time to send [bodyBytes] on a slow uplink, so a long
+  /// clip is not cut off mid-upload.
+  static Duration uploadTimeout(Duration base, int bodyBytes) =>
+      base +
+      Duration(
+        seconds: (bodyBytes / AppConstants.cloudUploadBytesPerSecond).ceil(),
+      );
+
   /// Opens (or keeps open) a connection to [origin] without sending anything
   /// that needs a key.
   Future<void> warmUp(Uri origin) async {

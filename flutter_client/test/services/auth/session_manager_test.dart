@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_client/services/auth/session_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -63,6 +64,16 @@ void main() {
       expect(await session.loadRefreshToken(), isNull);
     });
 
+    test('a vault that cannot be read is reported, not taken for none', () {
+      final vault = InMemoryVault()
+        ..entries[refreshTokenKey] = 'refresh-1'
+        ..unreadable = true;
+      final session = SessionManager(vault: vault);
+
+      expect(session.loadIdToken(), throwsA(isA<FileSystemException>()));
+      expect(session.loadRefreshToken(), throwsA(isA<FileSystemException>()));
+    });
+
     test('clearSession removes every token, including pre-3.1 ones', () async {
       final vault = InMemoryVault();
       vault.entries[legacyAccessTokenKey] = 'old-access-token';
@@ -123,6 +134,19 @@ void main() {
 
       expect(session.isExpired(expired), isTrue);
       expect(session.isExpired(valid), isFalse);
+    });
+
+    test('a token about to lapse counts as expired', () {
+      final now = DateTime.now();
+      final lapsing = jwt({
+        'exp': epochSeconds(now.add(const Duration(seconds: 30))),
+      });
+      final lasting = jwt({
+        'exp': epochSeconds(now.add(const Duration(minutes: 5))),
+      });
+
+      expect(session.isExpired(lapsing), isTrue);
+      expect(session.isExpired(lasting), isFalse);
     });
   });
 }

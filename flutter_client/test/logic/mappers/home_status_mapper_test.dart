@@ -315,6 +315,21 @@ void main() {
       expect(status.badge, AccountBadge.attention);
     });
 
+    test('a plain ws:// server on the network asks for wss:// or a key', () {
+      final status = HomeStatusMapper.map(
+        signals(
+          source: TranscriptionSource.server,
+          serverProblem: ServerProblem.unencrypted,
+        ),
+      );
+
+      expect(status.phase, HomePhase.blocked);
+      expect(status.cue, 'needs wss://');
+      expect(status.headline, contains('API key'));
+      expect(status.fix, HomeFix.openAccount);
+      expect(status.badge, AccountBadge.attention);
+    });
+
     test('a server not yet trusted asks, naming it, before any sign-in', () {
       final status = HomeStatusMapper.map(
         signals(

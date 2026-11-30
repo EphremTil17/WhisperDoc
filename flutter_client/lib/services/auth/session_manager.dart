@@ -1,3 +1,4 @@
+import 'package:flutter_client/infrastructure/constants/app_constants.dart';
 import 'package:jwt_decoder/jwt_decoder.dart';
 
 import '../utility/secure_vault_service.dart';
@@ -18,10 +19,12 @@ class SessionManager {
     await _vault.initialize();
   }
 
+  /// Null when none is stored; throws when the vault can't be read, so a
+  /// locked vault is never taken for a signed-out user.
   Future<String?> loadIdToken() async =>
-      await _vault.retrieveCredential(_vaultIdTokenKey);
+      await _vault.readCredential(_vaultIdTokenKey);
   Future<String?> loadRefreshToken() async =>
-      await _vault.retrieveCredential(_vaultRefreshTokenKey);
+      await _vault.readCredential(_vaultRefreshTokenKey);
 
   /// Persists the tokens the app actually uses: the ID token (sent in the
   /// backend handshake) and the refresh token. The OAuth access token is
@@ -58,5 +61,8 @@ class SessionManager {
     }
   }
 
-  bool isExpired(String token) => JwtDecoder.isExpired(token);
+  /// Also true shortly before expiry, so a token is never sent only to
+  /// lapse on its way to the server.
+  bool isExpired(String token) =>
+      JwtDecoder.getRemainingTime(token) < AppConstants.tokenExpiryMargin;
 }

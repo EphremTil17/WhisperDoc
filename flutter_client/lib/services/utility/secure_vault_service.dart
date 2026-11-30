@@ -87,8 +87,20 @@ class SecureVaultService {
     }
   }
 
-  /// Retrieve a credential from the secure vault
+  /// Retrieve a credential from the secure vault; a failed read counts as
+  /// none stored.
   Future<String?> retrieveCredential(String key) async {
+    _ensureInitialized();
+    try {
+      return await readCredential(key);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// [retrieveCredential] for a caller that must tell a failed read (thrown)
+  /// from a credential never stored (null).
+  Future<String?> readCredential(String key) async {
     _ensureInitialized();
     try {
       final value = await _storage.read(key: key);
@@ -99,8 +111,7 @@ class SecureVaultService {
       return value;
     } catch (e) {
       _logger.error('Failed to retrieve credential: $key', error: e);
-
-      return null;
+      rethrow;
     }
   }
 

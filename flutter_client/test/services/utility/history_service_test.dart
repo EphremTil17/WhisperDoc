@@ -51,6 +51,12 @@ void main() {
   tearDown(() => db.close());
 
   group('HistoryService', () {
+    test('the database zeroes what it deletes', () async {
+      final pragma = await db.customSelect('PRAGMA secure_delete').getSingle();
+
+      expect(pragma.data.values.single, 1);
+    });
+
     test('a saved transcript reads back as the same text', () async {
       final at = DateTime(2026, 11, 22, 9, 30);
       await history.saveTranscription(text: 'Dear Dr. Abebe, ✓', timestamp: at);

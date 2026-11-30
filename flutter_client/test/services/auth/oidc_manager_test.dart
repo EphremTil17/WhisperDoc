@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_client/services/auth/oidc_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -173,6 +174,17 @@ void main() {
         rejectedFor('configured issuer origin'),
       );
     });
+  });
+
+  test('the sign-in landing page keeps the code to itself', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+
+    final page = await rootBundle.loadString('assets/auth/success.html');
+
+    expect(page, contains('<meta name="referrer" content="no-referrer">'));
+    expect(page, isNot(contains('<link')));
+    expect(page, isNot(contains('https://')));
+    expect(page, contains('Sign-in Failed'));
   });
 
   group('OidcManager.summarizeErrorBody', () {

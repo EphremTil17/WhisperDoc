@@ -241,6 +241,17 @@ void main() {
       expect(await vault.retrieveCredential('api_key'), isNull);
     });
 
+    test('readCredential reports a failed read instead', () async {
+      await vault.initialize();
+      when(() => mockStorage.read(key: 'api_key'))
+          .thenThrow(const FileSystemException('locked'));
+
+      await expectLater(
+        vault.readCredential('api_key'),
+        throwsA(isA<FileSystemException>()),
+      );
+    });
+
     test('failed writes and deletes are reported to the caller', () async {
       await vault.initialize();
       when(() => mockStorage.write(key: 'api_key', value: 'v'))

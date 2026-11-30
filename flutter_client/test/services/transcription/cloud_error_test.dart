@@ -1,5 +1,8 @@
 // HTTP status codes are the subject under test, read best as written.
 // ignore_for_file: no-magic-number
+import 'dart:convert';
+
+import 'package:flutter_client/logic/processors/text_sanitizer.dart';
 import 'package:flutter_client/services/transcription/cloud_error.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -134,24 +137,35 @@ void main() {
       expect(e.message, 'Invalid API Key');
     });
 
-    test('falls back to the raw body, or a placeholder when empty', () {
-      expect(
-        CloudError.fromResponse('Groq', 500, 'Bad Gateway').message,
-        'Bad Gateway',
-      );
-      expect(CloudError.fromResponse('Groq', 500, '').message, 'Unknown error');
-      expect(
-        CloudError.fromResponse('Groq', 500, '{"error":"flat"}').message,
+    test('any other body is not shown: the status stands in for it', () {
+      for (final body in [
+        '<html><body>502 Bad Gateway</body></html>',
+        '',
         '{"error":"flat"}',
-      );
-      expect(
-        CloudError.fromResponse(
-          'Groq',
-          500,
-          '{"error":{"message":""}}',
-        ).message,
         '{"error":{"message":""}}',
+        r'{"error":{"message":" \u001b[31m "}}',
+      ]) {
+        expect(
+          CloudError.fromResponse('Groq', 502, body).message,
+          'HTTP 502',
+          reason: body,
+        );
+      }
+    });
+
+    test('the provider’s message is sanitized to one short line', () {
+      final long = '😀' * 200;
+      final e = CloudError.fromResponse(
+        'Groq',
+        400,
+        jsonEncode({
+          'error': {'message': '\u001b[31mBad\n  input\u202e $long'},
+        }),
       );
+
+      expect(e.message, startsWith('Bad input 😀'));
+      expect(e.message.runes, hasLength(TextSanitizer.maxSummaryLength + 1));
+      expect(e.message, endsWith('😀…'));
     });
 
     test('a 429 keeps retry-after; other statuses ignore it', () {

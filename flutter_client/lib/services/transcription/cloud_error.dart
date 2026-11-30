@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:flutter_client/logic/processors/text_sanitizer.dart';
+
 /// A failed call to a cloud service (Groq, OpenRouter): what went wrong, in
 /// a category the app can act on, and a message the user can read.
 class CloudError implements Exception {
@@ -45,7 +47,7 @@ class CloudError implements Exception {
     String body, {
     Map<String, String> headers = const {},
   }) {
-    final detail = _extractMessage(body);
+    final detail = _extractMessage(statusCode, body);
     final type = switch (statusCode) {
       _badRequest when _noSuchModel.hasMatch(detail) =>
         CloudErrorType.modelRetired,
@@ -110,21 +112,26 @@ class CloudError implements Exception {
   @override
   String toString() => 'CloudError($service, $type): $message';
 
-  static String _extractMessage(String body) {
+  /// The provider's own message, made safe to show and log. Any other body
+  /// (a proxy's HTML page, say) is not shown: its status says enough.
+  static String _extractMessage(int statusCode, String body) {
     try {
       final json = jsonDecode(body);
       if (json is Map<String, dynamic>) {
         final error = json['error'];
         if (error is Map<String, dynamic>) {
           final message = error['message'];
-          if (message is String && message.isNotEmpty) return message;
+          final summary = message is String
+              ? TextSanitizer.summarize(message)
+              : '';
+          if (summary.isNotEmpty) return summary;
         }
       }
     } on FormatException {
-      // Not JSON: the body itself is the best explanation there is.
+      // Reported below.
     }
 
-    return body.isNotEmpty ? body : 'Unknown error';
+    return 'HTTP $statusCode';
   }
 }
 

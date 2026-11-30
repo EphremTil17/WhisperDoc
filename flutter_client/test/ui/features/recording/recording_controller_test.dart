@@ -11,6 +11,7 @@ import 'package:flutter_client/services/utility/automation_service.dart';
 import 'package:flutter_client/services/transport/server_problem.dart';
 import 'package:flutter_client/services/transport/websocket_service.dart';
 import 'package:flutter_client/services/utility/history_service.dart';
+import 'package:flutter_client/services/utility/logging_service.dart';
 import 'package:flutter_client/services/utility/settings_service.dart';
 import 'package:flutter_client/services/hardware/audio_cue_service.dart';
 import 'package:flutter_client/services/transcription/cloud_error.dart';
@@ -168,6 +169,16 @@ void main() {
       expect(controller.incognitoMode, isTrue);
       verify(() => mockSettingsService.setIncognitoMode(true)).called(1);
       verify(() => mockHistoryService.clearAll()).called(1);
+    });
+
+    test('enableIncognitoMode clears the in-app logs', () async {
+      LoggingService().info('Dictated before going incognito');
+
+      await controller.enableIncognitoMode();
+
+      final messages = LoggingService().logs.map((e) => e.message);
+      expect(messages, isNot(contains('Dictated before going incognito')));
+      expect(messages.first, 'Sensitive data purged from memory and disk');
     });
 
     test('enableIncognitoMode clears existing history', () async {

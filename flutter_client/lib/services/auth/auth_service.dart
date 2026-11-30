@@ -5,6 +5,7 @@ import 'dart:async';
 
 import 'package:characters/characters.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_client/services/utility/logging_service.dart';
 
 import 'oidc_manager.dart';
@@ -95,7 +96,8 @@ class AuthService extends ChangeNotifier {
         '(Refresh Token: ${tokens['refresh_token'] != null ? 'YES' : 'NO'})',
       );
     } catch (e) {
-      if (e.toString().contains('CANCELED')) return;
+      // The user closed the browser: nothing to report.
+      if (e is PlatformException && e.code == 'CANCELED') return;
       _logger.error('OIDC Sign-in failed', error: e);
       rethrow;
     } finally {

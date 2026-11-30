@@ -204,6 +204,11 @@ bool Win32Window::Create(const std::wstring& title,
   return OnCreate();
 }
 
+// static
+HWND Win32Window::FindExisting(const std::wstring& title) {
+  return FindWindow(kWindowClassName, title.c_str());
+}
+
 bool Win32Window::Show() {
   return ShowWindow(window_handle_, SW_SHOWNORMAL);
 }

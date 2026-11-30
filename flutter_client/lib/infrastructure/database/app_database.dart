@@ -14,6 +14,13 @@ class AppDatabase extends _$AppDatabase {
 
   AppDatabase(super.e);
 
+  /// Deleted rows are overwritten with zeros, so cleared or pruned history
+  /// can't be recovered from the file's free pages.
+  @override
+  MigrationStrategy get migration => MigrationStrategy(
+    beforeOpen: (_) => customStatement('PRAGMA secure_delete = ON'),
+  );
+
   /// Opens the database file in the app support directory.
   static Future<AppDatabase> open() async {
     final dir = await getApplicationSupportDirectory();

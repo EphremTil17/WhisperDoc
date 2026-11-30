@@ -130,10 +130,16 @@ void main() {
     });
 
     test('passes any other browser failure on to the caller', () async {
-      final failure = PlatformException(code: 'EUNKNOWN', message: 'broken');
-      browserThrows(failure);
+      final failures = [
+        PlatformException(code: 'EUNKNOWN', message: 'broken'),
+        PlatformException(code: 'EUNKNOWN', message: 'CANCELED by a proxy'),
+        Exception('Request CANCELED'),
+      ];
+      for (final failure in failures) {
+        browserThrows(failure);
 
-      await expectLater(auth.signIn(), throwsA(same(failure)));
+        await expectLater(auth.signIn(), throwsA(same(failure)));
+      }
       expect(auth.isAuthenticated, isFalse);
       verifyNoTokenRequest();
     });

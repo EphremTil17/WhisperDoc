@@ -91,7 +91,10 @@ class GroqSpeechEngine implements SpeechEngine {
             if (language.isNotEmpty) 'language': language,
             if (prompt.isNotEmpty) 'prompt': prompt,
           }),
-        timeout: AppConstants.groqHttpTimeout,
+        timeout: CloudHttp.uploadTimeout(
+          AppConstants.groqHttpTimeout,
+          wav.length,
+        ),
       );
 
       return _text(response.body);

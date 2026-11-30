@@ -5,6 +5,12 @@
 #include "flutter_window.h"
 #include "utils.h"
 
+namespace {
+
+constexpr const wchar_t kWindowTitle[] = L"WhisperDoc";
+
+}  // namespace
+
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   // Attach to console when present (e.g., 'flutter run') or create a
@@ -16,9 +22,15 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // Enforce single instance to prevent resource conflicts (Hotkey/Audio)
   HANDLE hMutex = CreateMutex(NULL, TRUE, L"WhisperDocSingleInstanceMutex");
   if (hMutex == NULL || GetLastError() == ERROR_ALREADY_EXISTS) {
-    // Another instance is running or failed to acquire mutex, exit silently
+    // Another instance is running (bring its window forward instead), or
+    // the mutex could not be created (exit silently).
     if (hMutex != NULL) {
       ::CloseHandle(hMutex);
+      HWND existing = Win32Window::FindExisting(kWindowTitle);
+      if (existing != nullptr) {
+        ::ShowWindow(existing, SW_RESTORE);
+        ::SetForegroundWindow(existing);
+      }
     }
     return EXIT_SUCCESS;
   }
@@ -40,7 +52,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // window is created captionless at exactly this size and centred on the
   // monitor nearest |origin|, so Dart never has to resize it.
   Win32Window::Size size(420, 600);
-  if (!window.Create(L"WhisperDoc", origin, size)) {
+  if (!window.Create(kWindowTitle, origin, size)) {
     ::CoUninitialize();
     ::CloseHandle(hMutex);
     return EXIT_FAILURE;

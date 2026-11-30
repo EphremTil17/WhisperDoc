@@ -49,6 +49,9 @@ class LoggingService {
     _addToBuffer('DEBUG', message);
   }
 
+  /// Empties the buffer the Logs panel shows and copies out.
+  void clear() => _logBuffer.clear();
+
   void dispose() {
     unawaited(_logStreamController.close());
   }

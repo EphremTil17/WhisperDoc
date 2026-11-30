@@ -390,6 +390,8 @@ class RecordingController extends ChangeNotifier {
         'Your sign-in wasn’t sent. Trust this server on the home screen first.',
       ServerProblem.insecure =>
         'This server address isn’t allowed, so nothing was transcribed.',
+      ServerProblem.unencrypted =>
+        'Your sign-in goes only over wss://, so nothing was transcribed.',
       ServerProblem.unreachable =>
         'Your server isn’t answering, so this dictation wasn’t transcribed.',
       ServerProblem.none => 'Lost the connection to your server, so this dictation wasn’t transcribed.',
@@ -495,22 +497,12 @@ class RecordingController extends ChangeNotifier {
 
   /// Line breaks with the spaces around them, joined into a single space.
   static final RegExp _lineBreaks = RegExp(r'[ \t]*[\r\n]+[ \t]*');
-  static final RegExp _whitespaceRuns = RegExp(r'\s+');
 
   /// Server-supplied wording, made safe to show: plain text, one line, short.
   static String _serverText(Object? value) {
-    const maxLength = 160;
-    final text = value is String
-        ? TextSanitizer.sanitize(value).replaceAll(_whitespaceRuns, ' ')
-        : '';
-    if (text.isEmpty) return 'Unknown error';
+    final text = value is String ? TextSanitizer.summarize(value) : '';
 
-    // By code point, so an emoji is never cut in half.
-    final runes = text.runes;
-
-    return runes.length > maxLength
-        ? '${String.fromCharCodes(runes.take(maxLength))}…'
-        : text;
+    return text.isEmpty ? 'Unknown error' : text;
   }
 
   Future<void> _transcribeInCloud() async {
@@ -612,7 +604,9 @@ class RecordingController extends ChangeNotifier {
     _cloudService.clearBuffer();
     _showSilenceWarning = false;
     await _historyService.clearAll();
-    _logger.info('Sensitive data purged from memory and disk');
+    _logger
+      ..clear()
+      ..info('Sensitive data purged from memory and disk');
     notifyListeners();
   }
 }

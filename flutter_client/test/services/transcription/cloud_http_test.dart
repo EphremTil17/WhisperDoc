@@ -309,6 +309,19 @@ void main() {
     });
   });
 
+  test('uploadTimeout adds a second per 256 KiB of body', () {
+    const base = Duration(seconds: 30);
+    const chunk = 256 * 1024;
+
+    expect(CloudHttp.uploadTimeout(base, 0), base);
+    expect(CloudHttp.uploadTimeout(base, 1), const Duration(seconds: 31));
+    expect(CloudHttp.uploadTimeout(base, chunk), const Duration(seconds: 31));
+    expect(
+      CloudHttp.uploadTimeout(base, chunk + 1),
+      const Duration(seconds: 32),
+    );
+  });
+
   group('CloudHttp.sendRequest', () {
     test('builds a fresh request for the retry', () async {
       var built = 0;

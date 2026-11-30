@@ -118,6 +118,14 @@ void main() {
     });
   });
 
+  test('clear empties the buffer', () {
+    final service = LoggingService()..info('Before clearing');
+
+    service.clear();
+
+    expect(service.logs, isEmpty);
+  });
+
   group('LoggingService Stream', () {
     test('onLog stream emits entries', () async {
       final service = LoggingService();

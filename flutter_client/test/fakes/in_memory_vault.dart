@@ -1,5 +1,7 @@
 // A shared fake library, not a test: its public class is the point.
 // ignore_for_file: avoid-top-level-members-in-tests
+import 'dart:io';
+
 import 'package:flutter_client/services/utility/secure_vault_service.dart';
 import 'package:mocktail/mocktail.dart';
 
@@ -10,6 +12,9 @@ class InMemoryVault extends Fake implements SecureVaultService {
   final Map<String, String> entries = {};
   int initializeCalls = 0;
 
+  /// The store can't be read, like a locked Credential Manager.
+  bool unreadable = false;
+
   @override
   Future<void> initialize() async => initializeCalls++;
 
@@ -18,7 +23,15 @@ class InMemoryVault extends Fake implements SecureVaultService {
       entries[key] = value;
 
   @override
-  Future<String?> retrieveCredential(String key) async => entries[key];
+  Future<String?> retrieveCredential(String key) async =>
+      unreadable ? null : entries[key];
+
+  @override
+  Future<String?> readCredential(String key) async {
+    if (unreadable) throw const FileSystemException('Vault locked');
+
+    return entries[key];
+  }
 
   @override
   Future<void> deleteCredential(String key) async => entries.remove(key);

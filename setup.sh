@@ -140,6 +140,7 @@ ensure_env_file() {
     step 2 "Setting up the .env file..."
     if [[ -f "$ENV_FILE" ]]; then
         ok ".env already exists; keeping your settings."
+        sync_version
     else
         [[ -f backend/.env.template ]] || die "backend/.env.template not found!"
         cp backend/.env.template "$ENV_FILE"
@@ -148,6 +149,16 @@ ensure_env_file() {
     fi
     chmod 600 "$ENV_FILE"
     ensure_api_key
+}
+
+# The version is the code's, not a setting: an .env copied from an older
+# template would keep tagging the image and reporting the old version.
+sync_version() {
+    local version
+    version=$(ENV_FILE=backend/.env.template env_value WHISPER_DOC_VERSION)
+    [[ "$(env_value WHISPER_DOC_VERSION)" == "$version" ]] && return
+    set_env_key WHISPER_DOC_VERSION "$version"
+    ok "WHISPER_DOC_VERSION set to $version."
 }
 
 ensure_api_key() {

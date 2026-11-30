@@ -55,22 +55,20 @@ def stale_connections(
             evictions.append(Eviction(websocket, 4000, "Inactivity timeout"))
             continue
 
-        # Anti-slot-hogging: an authenticated socket that never sends audio
-        # (keep-alive pings only) loses its slot. last_audio_received is set
-        # only by audio frames, so short push-to-talk clips never trip it.
-        if data["handshake_completed"]:
-            connection_age = now - data["connected_at"]
-            last_audio = data.get("last_audio_received")
-            no_audio_ever = (
-                last_audio is None and connection_age > NO_AUDIO_GRACE_SECONDS
+        if data["handshake_completed"] and _hogs_slot(data, now):
+            log.warning(
+                f"Closing slot-hogging connection from {describe_client(websocket)} (no audio activity)"
             )
-            audio_stale = (
-                last_audio is not None and (now - last_audio) > IDLE_TIMEOUT_SECONDS
-            )
-            if no_audio_ever or audio_stale:
-                log.warning(
-                    f"Closing slot-hogging connection from {describe_client(websocket)} (no audio activity)"
-                )
-                evictions.append(Eviction(websocket, 4001, "No audio activity"))
+            evictions.append(Eviction(websocket, 4001, "No audio activity"))
 
     return evictions
+
+
+def _hogs_slot(data: dict[str, Any], now: float) -> bool:
+    """Anti-slot-hogging: an authenticated socket that never sends audio
+    (keep-alive pings only) loses its slot. last_audio_received is set only by
+    audio frames, so short push-to-talk clips never trip it."""
+    last_audio = data.get("last_audio_received")
+    if last_audio is None:
+        return now - data["connected_at"] > NO_AUDIO_GRACE_SECONDS
+    return now - last_audio > IDLE_TIMEOUT_SECONDS

@@ -1,6 +1,7 @@
 // ignore_for_file: avoid-late-keyword
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_client/services/transport/transport_security_service.dart';
+import 'package:flutter_client/services/utility/logging_service.dart';
 
 void main() {
   late TransportSecurityService service;
@@ -84,6 +85,44 @@ void main() {
         'ws://whisper-host.local:9989/ws',
       );
       expect(whitelistStatus, equals(SecurityStatus.localDev));
+    });
+
+    test('the log never records an address', () async {
+      final logger = LoggingService();
+      final before = logger.logs.length;
+
+      await service.validateServerUri('ws://8.8.8.8:9989/ws');
+      await service.validateServerUri('ws://192.168.1.100:9989/ws');
+
+      final added = logger.logs.skip(before).map((e) => e.message).join('\n');
+      expect(added, isNot(contains('8.8.8.8')));
+      expect(added, isNot(contains('192.168.1.100')));
+    });
+  });
+
+  group('TransportSecurityService.keepsSignInPrivate', () {
+    test('wss:// anywhere, or plain ws:// to this computer', () {
+      for (final uri in [
+        'wss://whisper.example.com',
+        'https://192.168.1.10',
+        'ws://localhost:9989/ws',
+        'ws://127.0.0.1:9989',
+        'ws://[::1]:9989/ws',
+      ]) {
+        expect(service.keepsSignInPrivate(uri), isTrue, reason: uri);
+      }
+    });
+
+    test('never plain ws:// to another machine, even a local one', () {
+      for (final uri in [
+        'ws://192.168.1.10:9989',
+        'http://10.0.0.5',
+        '172.16.0.1:9989',
+        'ws://whisper-host.local:9989/ws',
+        'ws://127.evil.example/ws',
+      ]) {
+        expect(service.keepsSignInPrivate(uri), isFalse, reason: uri);
+      }
     });
   });
 }

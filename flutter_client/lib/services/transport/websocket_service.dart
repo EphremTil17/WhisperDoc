@@ -387,17 +387,24 @@ class WebSocketService extends ChangeNotifier {
       }
 
       // The sign-in token lets whoever receives it act as the user, so it
-      // goes only to a server the user agreed to. An API key was issued by
-      // the server it is set for, so it needs no such check.
+      // goes only to a server the user agreed to, where no one on the way
+      // can read it. An API key was issued by the server it is set for, so
+      // it needs no such check.
+      final staysPrivate = _transportSecurity.keepsSignInPrivate(uriString);
       final useSignIn =
-          _authService.isAuthenticated && _isTrustedForSignIn(uriString);
+          _authService.isAuthenticated &&
+          staysPrivate &&
+          _isTrustedForSignIn(uriString);
       if (!useSignIn && !hasApiKey) {
-        problem = ServerProblem.untrusted;
-        throw Exception('Server not trusted with the sign-in');
+        problem = staysPrivate
+            ? ServerProblem.untrusted
+            : ServerProblem.unencrypted;
+        throw Exception('Sign-in not sent to this server');
       }
 
       _logger.info(
-        'Connecting to: $uriString (Auth: ${useSignIn ? "OIDC" : "API_KEY"})',
+        'Connecting to: ${_transportSecurity.serverOrigin(uriString)} '
+        '(Auth: ${useSignIn ? "OIDC" : "API_KEY"})',
       );
       final ch = await _openChannel(_transportSecurity.normalizeUri(uriString));
       if (generation != _connectGeneration || _disposed) {

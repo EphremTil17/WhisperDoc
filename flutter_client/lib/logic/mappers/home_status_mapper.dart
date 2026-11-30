@@ -255,6 +255,17 @@ abstract final class HomeStatusMapper {
         fix: HomeFix.openAccount,
         fixLabel: 'Check address',
       ),
+      ServerProblem.unencrypted => HomeStatus(
+        phase: HomePhase.blocked,
+        cue: 'needs wss://',
+        tone: CueTone.alert,
+        badge: badge,
+        headline:
+            'Your sign-in goes only over wss://. Use a wss:// address or an '
+            'API key.',
+        fix: HomeFix.openAccount,
+        fixLabel: 'Check address',
+      ),
     };
   }
 
@@ -265,7 +276,8 @@ abstract final class HomeStatusMapper {
         : (s.handshakeFailed ||
               s.isBanned ||
               !s.isSignedIn ||
-              s.serverProblem == ServerProblem.insecure);
+              s.serverProblem == ServerProblem.insecure ||
+              s.serverProblem == ServerProblem.unencrypted);
     if (accountBroken || s.updateStatus == UpdateStatus.required) {
       return AccountBadge.attention;
     }

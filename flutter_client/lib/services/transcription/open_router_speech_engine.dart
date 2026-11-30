@@ -99,7 +99,10 @@ class OpenRouterSpeechEngine implements SpeechEngine {
         _endpoint,
         apiKey: apiKey,
         encoded: encoded,
-        timeout: AppConstants.openRouterHttpTimeout,
+        timeout: CloudHttp.uploadTimeout(
+          AppConstants.openRouterHttpTimeout,
+          encoded.length,
+        ),
       );
     } on CloudError catch (e) {
       // Retired, or no host keeps zero data any more: a fresh list lets

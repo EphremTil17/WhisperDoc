@@ -37,11 +37,28 @@ class UpdateService extends ChangeNotifier {
   String? _lastCheckedMin;
   String? _lastCheckedServer;
   String? _githubVersion;
+  String? _installedVersion;
   bool _disposed = false;
 
   UpdateStatus get status => _status;
-  String? get latestDownloadUrl => _latestDownloadUrl;
-  String? get latestVersion => _githubVersion;
+
+  /// The installer of the latest GitHub release, only when that release is
+  /// newer than this build: a newer server alone must never offer an older
+  /// installer.
+  String? get latestDownloadUrl => _hasNewerRelease ? _latestDownloadUrl : null;
+
+  /// The latest GitHub release's version, only when it is newer than this
+  /// build.
+  String? get latestVersion => _hasNewerRelease ? _githubVersion : null;
+
+  bool get _hasNewerRelease {
+    final installed = _installedVersion;
+    final released = _githubVersion;
+
+    return installed != null &&
+        released != null &&
+        _isVersionLower(installed, released);
+  }
 
   UpdateService(this._wsService) {
     _wsService.addListener(_onServiceStateChanged);
@@ -78,6 +95,7 @@ class UpdateService extends ChangeNotifier {
     final info = await PackageInfo.fromPlatform();
     if (_disposed) return;
     final current = info.version;
+    _installedVersion = current;
     final min = _wsService.backendMinVersion;
     final sec = _wsService.backendSecVersion;
     final server = _wsService.backendServerVersion;

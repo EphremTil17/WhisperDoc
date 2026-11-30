@@ -19,6 +19,8 @@ import 'package:mocktail/mocktail.dart';
 
 class _MockSettingsService extends Mock implements SettingsService {}
 
+class _MockCloudHttp extends Mock implements CloudHttp {}
+
 class _MockCatalog extends Mock
     with ChangeNotifier
     implements OpenRouterCatalog {}
@@ -44,6 +46,12 @@ void main() {
 
   Map<String, dynamic> sentBody() =>
       jsonDecode(requests.single.body) as Map<String, dynamic>;
+
+  setUpAll(() {
+    registerFallbackValue(Uri());
+    registerFallbackValue(<int>[]);
+    registerFallbackValue(Duration.zero);
+  });
 
   setUp(() {
     settings = _MockSettingsService();
@@ -144,6 +152,38 @@ void main() {
 
     final audio = sentBody()['input_audio'] as Map<String, dynamic>;
     expect(base64Decode(audio['data'] as String), long);
+  });
+
+  test('the longest clip gets time to upload on a slow uplink', () async {
+    final cloud = _MockCloudHttp();
+    when(
+      () => cloud.postEncodedJson(
+        any(),
+        any(),
+        apiKey: any(named: 'apiKey'),
+        encoded: any(named: 'encoded'),
+        timeout: any(named: 'timeout'),
+      ),
+    ).thenAnswer((_) async => {'text': 'ok'});
+
+    await OpenRouterSpeechEngine(
+      settings,
+      cloud,
+      catalog,
+    ).transcribe(Uint8List(AppConstants.openRouterMaxBufferBytes));
+
+    final timeout = verify(
+      () => cloud.postEncodedJson(
+        any(),
+        any(),
+        apiKey: any(named: 'apiKey'),
+        encoded: any(named: 'encoded'),
+        timeout: captureAny(named: 'timeout'),
+      ),
+    ).captured.single;
+    // 17 MiB is 22.7 MiB as base64 JSON: 91 s at 256 KiB a second, on top
+    // of the 75 s for OpenRouter itself.
+    expect(timeout, const Duration(seconds: 75 + 91));
   });
 
   test('encodeRequest adds the clip as raw base64 to the fields', () {

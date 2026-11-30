@@ -100,4 +100,23 @@ void main() {
       expect(TextSanitizer.sanitize(joined), joined);
     });
   });
+
+  group('TextSanitizer.summarize', () {
+    test('makes server wording one clean line', () {
+      expect(
+        TextSanitizer.summarize('  \x1b[31mModel\n\n  failed\t to load  '),
+        'Model failed to load',
+      );
+      expect(TextSanitizer.summarize(' \x1b[0m '), '');
+    });
+
+    test('cuts long wording by code point, with an ellipsis', () {
+      const max = TextSanitizer.maxSummaryLength;
+      final fits = 'a' * max;
+      final summary = TextSanitizer.summarize('${'\u{1F600}' * max}more');
+
+      expect(TextSanitizer.summarize(fits), fits);
+      expect(summary, '${'\u{1F600}' * max}…');
+    });
+  });
 }

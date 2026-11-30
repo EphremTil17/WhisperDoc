@@ -15,4 +15,8 @@ enum ServerProblem {
   /// A server the user hasn't agreed to send their sign-in to yet. Nothing
   /// was sent: the sign-in token would let that server act as the user.
   untrusted,
+
+  /// Plain ws:// to another machine, with no API key set: the sign-in
+  /// token goes only over wss:// or to this computer, so nothing was sent.
+  unencrypted,
 }

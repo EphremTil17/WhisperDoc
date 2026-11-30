@@ -13,6 +13,7 @@
 - **Whisper on the CPU**: `small.en` with beam 1 when an install moves to the CPU; a compute type the device can't run falls back to the fastest it supports.
 - **`int8_float16` Default**: float16's WER within noise, 1.1 GB less GPU memory, ~7% faster.
 - **parakeet.cpp v0.6.1**: ~15% faster per request (short clip p50 58 → 50 ms).
+- **Version Sync**: `setup.sh` copies `WHISPER_DOC_VERSION` from the template into an existing `.env`, which had kept tagging images and reporting the version it was created with.
 - **GPU Floor**: RTX 20 series or newer (compute capability 7.5) on driver 580+. `setup.sh` refuses older or undescribable GPUs and runs on the CPU.
 
 ### Images
@@ -30,12 +31,21 @@
 
 ### Clients
 - **Default Hotkey**: Alt+Q, matching the demo. Installs that never changed the shortcut move to it.
+- **No Downgrade Offers**: `UpdateService` names and links a GitHub release only when it is newer than the build; a newer server with no newer release used to offer the older installer ("3.2.0 is available" on 3.3.0).
 - **Terminal Client**: Only a `transcription` frame is pasted.
+
+### Client Hardening
+- **Upload Timeout**: `CloudHttp.uploadTimeout` adds a second per 256 KiB of body, so the longest Groq clip gets 122 s and OpenRouter 166 s instead of 30 s and 75 s.
+- **Vault Errors Keep the Session**: `SecureVaultService.readCredential` rethrows, so a failed read takes the transient path instead of signing out and deleting the tokens; a token with under 60 s left counts as expired.
+- **Sign-In Stays Private**: The OIDC token goes only over `wss://` or to this computer (`keepsSignInPrivate`); plain `ws://` to another machine uses the developer key or stops with `ServerProblem.unencrypted` ("needs wss://").
+- **Provider Text**: `TextSanitizer.summarize` (sanitized, one line, 160 code points) is shared by server and cloud errors; a non-JSON error body shows as `HTTP <status>`.
+- **Hygiene**: Cancelled sign-in matched by `PlatformException.code`; `material_ui: ^1.11.1`; `PRAGMA secure_delete`; logs carry the server origin and no IP addresses, and incognito clears them; the sign-in landing page loads nothing remote, sends no referrer and says when sign-in failed.
+- **Second Launch**: Restores and focuses the running window instead of exiting silently.
 
 ### Tooling
 - **Refactor**: `websocket_handler.py` split into `messages.py`, `utterance.py` and `eviction.py`, behaviour unchanged.
 - **Docs**: `docs/protocol.md` (the wire contract), `docs/benchmarks/local_engines.md` (model choice, chunking, CPU engines, images), a self-hosted server section in the README, and a rewritten Flutter client guide.
-- **Tests**: 403 backend and 716 Flutter tests.
+- **Tests**: 403 backend and 739 Flutter tests.
 
 ## [3.3.0] - 2026-11-23
 ### OpenRouter Source

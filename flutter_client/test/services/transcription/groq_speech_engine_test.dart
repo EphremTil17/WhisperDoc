@@ -16,6 +16,8 @@ import 'package:mocktail/mocktail.dart';
 
 class _MockSettingsService extends Mock implements SettingsService {}
 
+class _MockCloudHttp extends Mock implements CloudHttp {}
+
 void main() {
   /// A multipart form field's value, read from the encoded request body.
   String? field(String body, String name) =>
@@ -36,6 +38,11 @@ void main() {
       }),
     ),
   );
+
+  setUpAll(() {
+    registerFallbackValue(Duration.zero);
+    registerFallbackValue(() => http.Request('POST', Uri()));
+  });
 
   setUp(() {
     settings = _MockSettingsService();
@@ -102,6 +109,27 @@ void main() {
     expect(field(body, 'language'), 'es');
     expect(field(body, 'prompt'), 'Siobhan, Kubernetes');
     expect(field(body, 'model'), 'whisper-large-v3');
+  });
+
+  test('the longest clip gets time to upload on a slow uplink', () async {
+    final cloud = _MockCloudHttp();
+    when(() => cloud.sendRequest(any(), any(), timeout: any(named: 'timeout')))
+        .thenAnswer((_) async => http.Response('{"text":"ok"}', 200));
+
+    await GroqSpeechEngine(
+      settings,
+      cloud,
+    ).transcribe(Uint8List(AppConstants.groqMaxBufferBytes));
+
+    final timeout = verify(
+      () => cloud.sendRequest(
+        any(),
+        any(),
+        timeout: captureAny(named: 'timeout'),
+      ),
+    ).captured.single;
+    // 23 MiB at 256 KiB a second: 92 s on top of the 30 s for Groq itself.
+    expect(timeout, const Duration(seconds: 30 + 92));
   });
 
   test('a reply without text is an unknown error', () async {

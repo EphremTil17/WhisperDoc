@@ -15,6 +15,7 @@ import 'package:flutter_client/services/transport/handshake_state_machine.dart';
 import 'package:flutter_client/services/transport/configuration_manager.dart';
 import 'package:flutter_client/logic/models/transcription_source.dart';
 import 'package:flutter_client/services/transport/server_problem.dart';
+import 'package:flutter_client/services/utility/logging_service.dart';
 import 'package:stream_channel/stream_channel.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -853,6 +854,83 @@ void main() {
         svc.dispose();
       },
     );
+  });
+
+  group('WebSocketService sign-in transport', () {
+    const lanServer = 'ws://192.168.1.10:9989';
+
+    _StubSettingsService trustingLan({String? apiKey}) =>
+        _StubSettingsService(apiKey: apiKey, serverUri: lanServer)
+          ..trusted.add('ws://192.168.1.10:9989');
+
+    test('the sign-in never crosses the network over plain ws://', () async {
+      var opened = 0;
+      final svc = _ServiceFactory.make(
+        signedIn: true,
+        settings: trustingLan(),
+        openChannel: (uri) {
+          opened++;
+
+          return _ServiceFactory.neverOpens(uri);
+        },
+      );
+      await pumpEventQueue();
+
+      expect(svc.serverProblem, ServerProblem.unencrypted);
+      expect(opened, 0, reason: 'no socket, so no token, goes out');
+      expect(svc.reconnectionManagerForTesting.isScheduled, isFalse);
+      svc.dispose();
+    });
+
+    test('an API key is used there instead', () async {
+      final channel = _FakeWebSocketChannel();
+      final svc = _ServiceFactory.make(
+        signedIn: true,
+        settings: trustingLan(apiKey: 'lan-key'),
+        openChannel: (_) => Future.value(channel),
+      );
+      await pumpEventQueue();
+      channel.receive({'event': 'hello'});
+      await pumpEventQueue();
+
+      final hello = jsonDecode(channel.sent.single as String) as Map;
+      expect(hello['auth_type'], 'api_key');
+      expect(hello['token'], 'lan-key');
+      svc.dispose();
+    });
+
+    test('plain ws:// to this computer still carries the sign-in', () async {
+      final channel = _FakeWebSocketChannel();
+      final settings = _StubSettingsService(serverUri: 'ws://127.0.0.1:9989')
+        ..trusted.add('ws://127.0.0.1:9989');
+      final svc = _ServiceFactory.make(
+        signedIn: true,
+        settings: settings,
+        openChannel: (_) => Future.value(channel),
+      );
+      await pumpEventQueue();
+      channel.receive({'event': 'hello'});
+      await pumpEventQueue();
+
+      final hello = jsonDecode(channel.sent.single as String) as Map;
+      expect(hello['auth_type'], 'oidc');
+      svc.dispose();
+    });
+
+    test('the log names the server’s origin, never its user-info', () async {
+      final logger = LoggingService();
+      final before = logger.logs.length;
+      final svc = _ServiceFactory.make(
+        apiKey: 'key',
+        serverUri: 'wss://ada:hunter2@custom.example.com/ws',
+      );
+      await pumpEventQueue();
+
+      final added = logger.logs.skip(before).map((e) => e.message).join('\n');
+      expect(added, contains('wss://custom.example.com:443'));
+      expect(added, isNot(contains('hunter2')));
+      svc.dispose();
+    });
   });
 
   group('WebSocketService handshake', () {

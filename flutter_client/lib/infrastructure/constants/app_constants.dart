@@ -71,6 +71,9 @@ class AppConstants {
   /// it a stalled connection can hang a token refresh indefinitely.
   static const Duration oidcHttpTimeout = Duration(seconds: 10);
 
+  /// A sign-in token with less than this left is refreshed before use.
+  static const Duration tokenExpiryMargin = Duration(seconds: 60);
+
   /// Redirect URI for OAuth callbacks.
   /// Pulls from --dart-define OIDC_REDIRECT_URI
   static const String oidcRedirectUri = String.fromEnvironment(
@@ -106,6 +109,11 @@ class AppConstants {
   /// The warm-up request opens the connection; it never needs long.
   static const Duration cloudWarmUpTimeout = Duration(seconds: 5);
 
+  /// A speech upload's timeout grows by a second per this many bytes sent
+  /// (2 Mbit/s): a 23 MiB clip on a 5 Mbit/s uplink takes ~40 s to send, so
+  /// a fixed timeout would fail it and lose the clip.
+  static const int cloudUploadBytesPerSecond = 256 * 1024;
+
   // === OpenRouter ===
 
   static const String openRouterOrigin = 'https://openrouter.ai';
@@ -137,7 +145,8 @@ class AppConstants {
   /// around it. About 9 min 17 s of audio.
   static const int openRouterMaxBufferBytes = 17 * 1024 * 1024;
 
-  /// OpenRouter's hosts stop processing after 60 s; the rest is upload.
+  /// OpenRouter's hosts stop processing after 60 s; the rest is upload, and
+  /// a speech upload gets more as its body grows (cloudUploadBytesPerSecond).
   static const Duration openRouterHttpTimeout = Duration(seconds: 75);
 
   /// The model list is fetched again when older than this.
@@ -205,7 +214,8 @@ class AppConstants {
   static const int groqMaxRpm = 20;
   static const int groqMaxRpd = 2000;
 
-  /// HTTP timeout for the Groq REST call.
+  /// HTTP timeout for the Groq REST call, before the time to upload the clip
+  /// (cloudUploadBytesPerSecond).
   static const Duration groqHttpTimeout = Duration(seconds: 30);
 
   /// Languages Groq's Whisper API accepts: ISO-639-1 code to English name.

@@ -107,6 +107,19 @@ class TransportSecurityService {
     return '$scheme://${uri.host.toLowerCase()}:$port';
   }
 
+  /// Whether the sign-in token can go to [uriString] unseen: over wss://, or
+  /// to this computer. Plain ws:// to another machine, even one on the local
+  /// network, would show it to anyone on that network.
+  bool keepsSignInPrivate(String uriString) {
+    final uri = Uri.tryParse(normalizeUri(uriString));
+    if (uri == null) return false;
+    final host = uri.host.toLowerCase();
+
+    return uri.scheme.toLowerCase() == 'wss' ||
+        host == 'localhost' ||
+        (InternetAddress.tryParse(host)?.isLoopback ?? false);
+  }
+
   /// Validate server URI and return security status
   Future<SecurityStatus> validateServerUri(String uriString) async {
     try {
@@ -153,17 +166,13 @@ class TransportSecurityService {
 
       // 5. Require every resolved IP to be private (RFC 1918 / loopback)
       if (resolvedIps.every(isPrivateIP)) {
-        _logger.info(
-          'Transport security: WS on private IP ${resolvedIps.first} (localDev)',
-        );
+        _logger.info('Transport security: WS on a private IP (localDev)');
 
         return SecurityStatus.localDev;
       }
 
       // 6. Public IP with WS is blocked
-      _logger.error(
-        'Transport security: WS connection to public IP ${resolvedIps.first} (BLOCKED)',
-      );
+      _logger.error('Transport security: WS to a public IP (BLOCKED)');
 
       return SecurityStatus.blocked;
     } catch (e) {
@@ -233,10 +242,9 @@ class TransportSecurityService {
       _logger.info('Resolving hostname: $hostname');
       final addresses = await InternetAddress.lookup(hostname);
       if (addresses.isNotEmpty) {
-        final ips = addresses.map((a) => a.address).toList(growable: false);
-        _logger.info('Resolved $hostname to ${ips.first}');
+        _logger.info('Resolved $hostname');
 
-        return ips;
+        return addresses.map((a) => a.address).toList(growable: false);
       }
 
       return const [];
